@@ -153,9 +153,9 @@ pub static REGISTRY: &[Entry] = &[
         matches: hid(0x0b05, 0x1cd2, 1, 0xff0a, 0x0001),
         protocol: Protocol::None,
         status: Status::Unsupported(
-            "This is a newer Aura controller (USB 0B05:1CD2). Its interface differs from every \
-             documented Aura controller and no public source describes its protocol, so nothing \
-             is sent to it.",
+            "This is a newer Aura controller (USB 0B05:1CD2). Its color commands have been \
+             worked out by owners of such boards, but part of its setup is still unexplained and \
+             control of the ARGB headers is unproven, so nothing is sent to it.",
         ),
         zones: Vec::new,
         exit_actions: &[],
