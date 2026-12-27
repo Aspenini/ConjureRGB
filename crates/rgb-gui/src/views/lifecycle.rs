@@ -29,8 +29,9 @@ pub fn rows(
     rows.child(wake(s, k, layer, device))
 }
 
+/// A menu of texts. `opened` runs as it opens.
 #[allow(clippy::too_many_arguments)]
-fn choose(
+pub fn choose(
     s: &State,
     k: &Kit,
     layer: &mut Vec<El>,
@@ -38,6 +39,7 @@ fn choose(
     title: &str,
     options: &[&str],
     current: &str,
+    opened: fn(&mut State),
     pick: impl Fn(&mut State, &str) + Clone + 'static,
 ) -> El {
     let toggle = key.clone();
@@ -49,6 +51,9 @@ fn choose(
         .open(s.open.as_ref() == Some(&key))
         .on_toggle(move |s: &mut State| {
             s.open = if s.open.as_ref() == Some(&toggle) { None } else { Some(toggle.clone()) };
+            if s.open.is_some() {
+                opened(s);
+            }
         })
         .on_close(|s: &mut State| s.open = None)
         .on_choose(move |s: &mut State, v: &str, _: &mut Tx| {
@@ -80,6 +85,7 @@ fn action(
         title,
         &options,
         shown,
+        |_| {},
         move |s, v| {
             let kind = kinds.iter().find(|k| k.label() == v);
             let action = kind.map(|kind| match kind {
@@ -134,6 +140,7 @@ fn wake(s: &State, k: &Kit, layer: &mut Vec<El>, device: Option<&str>) -> El {
         title,
         &options,
         current.map_or(GENERAL, label),
+        |_| {},
         move |s, v| {
             let picked = [WakeAction::Resume, WakeAction::LeaveAlone];
             let picked = picked.into_iter().find(|a| label(*a) == v);

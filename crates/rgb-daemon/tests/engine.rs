@@ -5,8 +5,8 @@ use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_daemon::{Engine, Environment, StopReason};
 use rgb_devices::mock::{MockBackend, MockDevice, MockSensor};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const GPU: &str = "mock:gpu";
@@ -32,6 +32,8 @@ struct Rig {
     engine: Engine,
     /// Sensors in use.
     sensors: Arc<AtomicUsize>,
+    /// What each sound sensor was opened for.
+    listened: Arc<Mutex<Vec<Listen>>>,
     backend: MockBackend,
     paths: Paths,
 }
@@ -48,17 +50,25 @@ impl Rig {
     fn at(paths: Paths, backend: MockBackend) -> Self {
         let sensors = Arc::new(AtomicUsize::new(0));
         let count = sensors.clone();
+        let listened = Arc::new(Mutex::new(Vec::new()));
+        let chosen = listened.clone();
         let engine = Engine::start(Environment {
             paths: paths.clone(),
             backends: vec![Box::new(backend.clone())],
             conflicts: Box::new(Vec::new),
-            sensors: Box::new(move |sense| {
+            sound_apps: Box::new(|| {
+                vec![SoundApp { file: "Player.exe".into(), name: "Player".into() }]
+            }),
+            sensors: Box::new(move |sense, listen| {
+                if sense == Sense::Sound {
+                    chosen.lock().unwrap().push(listen.clone());
+                }
                 count.fetch_add(1, Ordering::SeqCst);
                 Box::new(Counted(MockSensor::new(sense), count.clone()))
             }),
             start_at_login: Box::new(|_| Ok(())),
         });
-        let rig = Rig { engine, sensors, backend, paths };
+        let rig = Rig { engine, sensors, listened, backend, paths };
         rig.until("the first scan", |s| !s.scanning);
         rig
     }
@@ -427,4 +437,30 @@ fn releasing_a_device_that_cannot_be_released() {
     assert_eq!(ExitAction::Release.supported_by(&kinds), ExitAction::Rainbow);
     assert_eq!(ExitAction::Release.supported_by(&kinds[1..]), ExitAction::KeepLast);
     assert_eq!(ExitAction::Rainbow.supported_by(&kinds[1..]), ExitAction::KeepLast);
+}
+
+#[test]
+fn only_the_chosen_app_is_followed() {
+    let rig = Rig::new("listen");
+    let Response::SoundApps { apps } = rig.engine.handle(Request::SoundApps) else {
+        panic!("no list of apps");
+    };
+    let app = Listen::App(apps[0].clone());
+    let choose = |listen: &Listen| {
+        rig.lighting(LightingChange { listen: Some(listen.clone()), ..Default::default() });
+    };
+    let heard = || rig.listened.lock().unwrap().clone();
+    choose(&app);
+    rig.lighting(effect("music"));
+    rig.enable(GPU);
+    wait("the app", || heard() == [app.clone()]);
+    // Neither the same choice nor another effect's settings open it again.
+    choose(&app);
+    rig.lighting(LightingChange { brightness: Some(0.5), ..Default::default() });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(heard().len(), 1);
+    assert_eq!(rig.status().lighting.listen, app);
+    choose(&Listen::Everything);
+    wait("everything", || heard() == [app.clone(), Listen::Everything]);
+    wait("one sensor", || rig.sensors.load(Ordering::SeqCst) == 1);
 }

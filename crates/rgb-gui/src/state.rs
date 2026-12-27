@@ -74,6 +74,8 @@ pub struct State {
     pub dropping: bool,
     pub preview: Preview,
     pub link: Option<Link>,
+    /// Apps whose sound could be followed, as of when the menu was last opened.
+    pub sound_apps: Vec<SoundApp>,
     /// A still picture of each effect, by id.
     pub swatches: BTreeMap<String, Pixels>,
     sent: u64,
@@ -109,6 +111,7 @@ impl Default for State {
             dropping: false,
             preview: Preview::new(),
             link: None,
+            sound_apps: Vec::new(),
             swatches: BTreeMap::new(),
             sent: 0,
         }
@@ -146,7 +149,8 @@ impl State {
                 self.preview.set_live(status.live.clone());
                 let shown = |l: &Option<Live>| {
                     let l = l.as_ref()?;
-                    Some((l.gpu_temperature.map(f32::round), l.problem.clone()))
+                    let rounded = [l.gpu_temperature, l.cpu_power].map(|v| v.map(f32::round));
+                    Some((rounded, l.problem.clone()))
                 };
                 let reading = shown(&self.status.live) != shown(&status.live);
                 // The engine ends the search when nobody answers for a while or the device goes
@@ -185,6 +189,9 @@ impl State {
                     Some(w) => format!("Effect imported. {w}"),
                 };
                 self.say(text, false, tx);
+            }
+            News::SoundApps(apps) => {
+                self.sound_apps = apps;
             }
             News::Report(report) => {
                 tx.copy(report);
@@ -267,6 +274,10 @@ impl State {
         self.swatches = self.effects.iter().map(draw).collect();
     }
 
+    pub fn find_sound_apps(&mut self) {
+        self.send(Request::SoundApps);
+    }
+
     pub fn change(&mut self, change: LightingChange) {
         let lighting = &mut self.status.lighting;
         let restart = change.effect.as_ref().is_some_and(|e| *e != lighting.effect);
@@ -279,6 +290,9 @@ impl State {
         lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
         lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
         lighting.paused = change.paused.unwrap_or(lighting.paused);
+        if let Some(listen) = &change.listen {
+            lighting.listen.clone_from(listen);
+        }
         self.load_preview();
         if restart {
             self.preview.restart();

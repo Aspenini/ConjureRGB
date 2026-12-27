@@ -30,6 +30,8 @@ pub struct Lighting {
     pub brightness: f64,
     pub reverse: bool,
     pub paused: bool,
+    /// For effects that follow sound.
+    pub listen: crate::Listen,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -158,6 +160,7 @@ impl Default for Lighting {
             brightness: 1.0,
             reverse: false,
             paused: false,
+            listen: Default::default(),
         }
     }
 }

@@ -5,7 +5,7 @@ use crate::link::News;
 use crate::state::{Page, State};
 use crate::views;
 use rgb_core::ipc::DeviceState;
-use rgb_core::{Live, Support};
+use rgb_core::{Listen, Live, SoundApp, Support};
 use rune::{Env, Runtime, Tx};
 
 type Window = Runtime<State>;
@@ -42,7 +42,18 @@ fn is_shown(window: &Window, key: &str) -> bool {
 
 fn click(window: &mut Window, key: &str) {
     let [x, y, w, h] = rect(window, key);
-    let (x, y) = (x + w / 2.0, y + h / 2.0);
+    click_at(window, x + w / 2.0, y + h / 2.0);
+}
+
+/// Picks from the menu `key`, whose rows have no keys but all have the same height.
+fn choose(window: &mut Window, key: &str, row: usize, rows: usize) {
+    click(window, &format!("{key}-trigger"));
+    let [x, y, w, h] = rect(window, &format!("{key}-scroll-area"));
+    click_at(window, x + w / 2.0, y + h * (row as f32 + 0.5) / rows as f32);
+    assert_eq!(window.state.open, None, "a row was picked");
+}
+
+fn click_at(window: &mut Window, x: f32, y: f32) {
     window.pointer_move(x, y);
     window.pointer_down(x, y);
     window.pointer_up(x, y);
@@ -266,4 +277,22 @@ fn what_a_reading_sets_is_shown_but_not_offered() {
     assert!(says(&window, "No sound output."));
     click(&mut window, "org.conjurergb.static");
     assert!(!is_shown(&window, "following"));
+}
+
+#[test]
+fn one_app_can_be_chosen_and_stays_listed_while_closed() {
+    let mut window = open(Page::Lighting);
+    assert!(!is_shown(&window, "listen-trigger"), "only for effects that hear");
+    click(&mut window, "org.conjurergb.music");
+    let player = SoundApp { file: "player.exe".into(), name: "Player".into() };
+    window.state.hear(News::SoundApps(vec![player.clone()]), &mut Tx::default());
+    choose(&mut window, "listen", 1, 2);
+    let app = Listen::App(player);
+    assert_eq!(window.state.status.lighting.listen, app);
+    window.state.hear(News::SoundApps(Vec::new()), &mut Tx::default());
+    settle(&mut window);
+    choose(&mut window, "listen", 1, 2);
+    assert_eq!(window.state.status.lighting.listen, app, "it is closed, but still offered");
+    choose(&mut window, "listen", 0, 2);
+    assert_eq!(window.state.status.lighting.listen, Listen::Everything);
 }

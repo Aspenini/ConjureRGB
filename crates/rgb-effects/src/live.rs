@@ -1,4 +1,4 @@
-//! Effects that follow sound or temperature: the `CONJURE_live` extension.
+//! Effects that follow sound, temperature or power: the `CONJURE_live` extension.
 //!
 //! It names parameters of the effect that are not set by a person but by a reading. See
 //! `spec/rexf/extensions/CONJURE_live.md`.
@@ -14,7 +14,10 @@ enum Input {
     Bass,
     Middle,
     Treble,
+    Pitch,
+    Flow,
     GpuTemperature,
+    CpuPower,
 }
 
 /// One parameter and the reading that moves it.
@@ -85,17 +88,28 @@ impl Input {
             "sound.bass" => Input::Bass,
             "sound.middle" => Input::Middle,
             "sound.treble" => Input::Treble,
+            "sound.pitch" => Input::Pitch,
+            "sound.flow" => Input::Flow,
             "gpu.temperature" => Input::GpuTemperature,
+            "cpu.power" => Input::CpuPower,
             _ => return None,
         })
     }
 
     fn sense(self) -> Sense {
-        if self == Input::GpuTemperature { Sense::GpuTemperature } else { Sense::Sound }
+        match self {
+            Input::GpuTemperature => Sense::GpuTemperature,
+            Input::CpuPower => Sense::CpuPower,
+            _ => Sense::Sound,
+        }
     }
 
     fn range(self) -> (f64, f64) {
-        if self == Input::GpuTemperature { (40.0, 80.0) } else { (0.0, 1.0) }
+        match self {
+            Input::GpuTemperature => (40.0, 80.0),
+            Input::CpuPower => (40.0, 160.0),
+            _ => (0.0, 1.0),
+        }
     }
 
     fn read(self, live: &Live) -> Option<f64> {
@@ -104,7 +118,10 @@ impl Input {
             Input::Bass => live.bass,
             Input::Middle => live.middle,
             Input::Treble => live.treble,
+            Input::Pitch => live.pitch,
+            Input::Flow => live.flow,
             Input::GpuTemperature => live.gpu_temperature?,
+            Input::CpuPower => live.cpu_power?,
         }))
     }
 }
@@ -150,8 +167,8 @@ mod tests {
         let document = effect("Music");
         assert_eq!(senses(&document), [Sense::Sound]);
         let quiet = Live::default();
-        let loud = Live { level: 1.0, bass: 1.0, ..Default::default() };
-        let half = Live { level: 0.5, bass: 0.5, ..Default::default() };
+        let loud = Live { level: 1.0, ..Default::default() };
+        let half = Live { level: 0.5, ..Default::default() };
         let mut pulse = Player::new(&document, &Values::new(), false).unwrap();
         for x in [0.0, 0.5, 1.0] {
             let (q, h, l) = (
@@ -168,6 +185,46 @@ mod tests {
         assert_eq!(seen(&mut meter, &half, 0.0), 0, "it grows from the middle");
         assert!(seen(&mut meter, &loud, 0.0) > 200);
         assert!(meter.moves_after(1e9));
+    }
+
+    #[test]
+    fn music_changes_color_with_the_sound() {
+        let document = effect("Music");
+        let mut player = Player::new(&document, &Values::new(), false).unwrap();
+        let mut color = |live: Live| {
+            player.set_live(Some(&live));
+            player.set_time(0.0);
+            let [r, g, b] = player.sampler().rgb8(0.5, 0.5).map(f64::from);
+            // Without its brightness.
+            let most = r.max(g).max(b);
+            [r / most, g / most, b / most]
+        };
+        let base = Live { level: 0.8, middle: 0.8, bass: 0.1, pitch: 0.2, ..Default::default() };
+        let start = color(base.clone());
+        for (what, live) in [
+            ("a higher note", Live { pitch: 0.8, ..base.clone() }),
+            ("a bass hit", Live { bass: 1.0, ..base.clone() }),
+            ("the next beat", Live { flow: 0.21, bass: 1.0, ..base.clone() }),
+        ] {
+            let now = color(live);
+            let change: f64 = start.iter().zip(now).map(|(a, b)| (a - b).abs()).sum();
+            assert!(change > 0.4, "{what}: {start:.2?} to {now:.2?}");
+        }
+    }
+
+    #[test]
+    fn power_runs_between_the_chosen_limits() {
+        let document = effect("CPU Power");
+        assert_eq!(senses(&document), [Sense::CpuPower]);
+        let mut player = Player::new(&document, &Values::new(), false).unwrap();
+        let mut color = |watts| {
+            player.set_live(Some(&Live { cpu_power: Some(watts), ..Default::default() }));
+            player.set_time(0.0);
+            player.sampler().rgb8(0.5, 0.5)
+        };
+        assert_eq!(color(5.0), color(40.0));
+        assert_eq!(color(160.0), color(400.0));
+        assert!(color(40.0) != color(100.0) && color(100.0) != color(160.0));
     }
 
     #[test]

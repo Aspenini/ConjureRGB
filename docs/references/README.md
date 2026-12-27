@@ -11,6 +11,8 @@ is part of this repository, apart from the libraries listed at the end.
 | [NVAPI](https://github.com/NVIDIA/nvapi) | MIT | Layout of `NV_I2C_INFO_V3`, functions for finding cards |
 | [NVML](https://docs.nvidia.com/deploy/nvml-api/) | Published documentation | Reading the temperature of a graphics card |
 | [WASAPI](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) | Published documentation | Following the sound the PC plays |
+| [Application loopback capture](https://learn.microsoft.com/windows/win32/api/audioclientactivationparams/) | Published documentation | Following the sound of one app |
+| [Performance counters](https://learn.microsoft.com/windows/win32/perfctrs/performance-counters-portal) | Published documentation | Reading how much power the processor uses |
 | [HID Usage Tables](https://www.usb.org/hid) | Published specification | LampArray |
 | SignalRGB, an installed copy, read only | Proprietary | Facts: the MSI cards' per-LED registers, timing and colors of "Neon Shift" |
 | [Rune](https://github.com/anomalyco/rune) | MIT | The window |

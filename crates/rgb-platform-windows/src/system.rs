@@ -60,7 +60,30 @@ const LIGHTING_PROGRAMS: &[(&str, &str)] = &[
 
 /// Running programs known to write to the same kinds of devices.
 pub fn lighting_conflicts() -> Vec<String> {
+    let running = processes();
+    let is_running = |program: &str| running.iter().any(|p| p.file.eq_ignore_ascii_case(program));
     let mut found: Vec<String> = Vec::new();
+    for (program, label) in LIGHTING_PROGRAMS {
+        if is_running(program) && !found.iter().any(|f| f == label) {
+            found.push((*label).into());
+        }
+    }
+    if dynamic_lighting_enabled() {
+        found.push("Windows Dynamic Lighting".into());
+    }
+    found
+}
+
+/// A running program.
+pub(crate) struct Process {
+    pub id: u32,
+    pub parent: u32,
+    /// Such as `Notepad.exe`.
+    pub file: String,
+}
+
+pub(crate) fn processes() -> Vec<Process> {
+    let mut found = Vec::new();
     unsafe {
         let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snapshot != INVALID_HANDLE_VALUE {
@@ -71,18 +94,14 @@ pub fn lighting_conflicts() -> Vec<String> {
             while more != 0 {
                 let name = &entry.szExeFile;
                 let length = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-                let name = String::from_utf16_lossy(&name[..length]);
-                for (program, label) in LIGHTING_PROGRAMS {
-                    if name.eq_ignore_ascii_case(program) && !found.iter().any(|f| f == label) {
-                        found.push((*label).into());
-                    }
-                }
+                found.push(Process {
+                    id: entry.th32ProcessID,
+                    parent: entry.th32ParentProcessID,
+                    file: String::from_utf16_lossy(&name[..length]),
+                });
                 more = Process32NextW(snapshot.as_raw_handle(), &mut entry);
             }
         }
-    }
-    if dynamic_lighting_enabled() {
-        found.push("Windows Dynamic Lighting".into());
     }
     found
 }

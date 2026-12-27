@@ -3,31 +3,33 @@
   "metadata": {
     "name": "Music",
     "id": "org.conjurergb.music",
-    "description": "Follows the sound this PC plays.",
+    "description": "Colors that follow the bass, the notes and the beat of what this PC plays.",
     "authors": [
       {
         "name": "ConjureRGB contributors"
       }
     ],
     "license": "CC0-1.0",
-    "version": "1.0",
+    "version": "1.1",
     "tags": [
       "sound",
       "motion"
     ]
   },
-  "duration": 24,
+  "duration": 10,
   "parameters": [
     {
       "id": "colors",
-      "label": "Colors",
+      "label": "Colors, low to high",
       "type": "palette",
       "minStops": 1,
       "maxStops": 12,
       "default": [
-        "#ff1f6d",
+        "#ff1f3d",
+        "#ff1fc8",
         "#7a2bff",
-        "#00c8ff"
+        "#00a0ff",
+        "#00ffa8"
       ]
     },
     {
@@ -62,11 +64,35 @@
       "type": "number",
       "min": 0,
       "max": 1,
-      "default": 0.8
+      "default": 0.3
+    },
+    {
+      "id": "middle",
+      "label": "Tune",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.4
     },
     {
       "id": "treble",
       "label": "Treble",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "id": "pitch",
+      "label": "Pitch",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.6
+    },
+    {
+      "id": "flow",
+      "label": "Flow",
       "type": "number",
       "min": 0,
       "max": 1,
@@ -76,34 +102,37 @@
   "layers": [
     {
       "type": "gradient",
+      "name": "Colors that move on with every beat",
       "palette": {
         "stops": {
           "param": "colors"
         },
-        "interpolation": "oklab"
+        "interpolation": "oklab",
+        "wrap": "repeat"
       },
-      "frequency": 0.6,
+      "frequency": 0.5,
       "phase": {
-        "keyframes": [
-          {
-            "at": 0,
-            "value": 0
-          },
-          {
-            "at": 1,
-            "value": 1
-          }
-        ]
+        "param": "flow"
       }
     },
     {
       "type": "solid",
-      "name": "High notes",
-      "color": "#ffffff",
-      "blend": "screen",
+      "name": "Tune: the color of the note",
+      "color": {
+        "palette": {
+          "stops": {
+            "param": "colors"
+          },
+          "interpolation": "oklab",
+          "wrap": "clamp"
+        },
+        "at": {
+          "param": "pitch"
+        }
+      },
       "opacity": {
-        "param": "treble",
-        "scale": 0.3
+        "param": "middle",
+        "scale": 0.75
       }
     },
     {
@@ -116,9 +145,40 @@
       },
       "color": "#000000",
       "opacity": {
+        "param": "level",
+        "scale": -1.2,
+        "offset": 0.9
+      }
+    },
+    {
+      "type": "solid",
+      "name": "Bass: a hit in a color from across the palette",
+      "color": {
+        "palette": {
+          "stops": {
+            "param": "colors"
+          },
+          "interpolation": "oklab",
+          "wrap": "repeat"
+        },
+        "at": {
+          "param": "flow",
+          "offset": 0.5
+        }
+      },
+      "opacity": {
         "param": "bass",
-        "scale": -0.88,
-        "offset": 0.88
+        "scale": 0.9
+      }
+    },
+    {
+      "type": "solid",
+      "name": "High notes",
+      "color": "#ffffff",
+      "blend": "screen",
+      "opacity": {
+        "param": "treble",
+        "scale": 0.16
       }
     },
     {
@@ -158,6 +218,15 @@
         },
         "treble": {
           "input": "sound.treble"
+        },
+        "middle": {
+          "input": "sound.middle"
+        },
+        "pitch": {
+          "input": "sound.pitch"
+        },
+        "flow": {
+          "input": "sound.flow"
         }
       }
     }

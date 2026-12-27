@@ -2,8 +2,8 @@
 //! engine, and the engine never waits for the window.
 
 use crate::state::State;
-use rgb_core::Paths;
 use rgb_core::ipc::{EffectEntry, Request, Response, Status};
+use rgb_core::{Paths, SoundApp};
 use rgb_platform_windows::{Client, start_engine};
 use rune::AppHandle;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -32,6 +32,7 @@ pub enum News {
     Effects(Vec<EffectEntry>),
     Imported { warnings: Vec<String> },
     Report(String),
+    SoundApps(Vec<SoundApp>),
     Problem(String),
     Lost(String),
 }
@@ -167,6 +168,7 @@ impl Worker {
             Response::Error { message } => self.tell(News::Problem(message)),
             Response::Imported { warnings, .. } => self.tell(News::Imported { warnings }),
             Response::Diagnostics { report } => self.tell(News::Report(report)),
+            Response::SoundApps { apps } => self.tell(News::SoundApps(apps)),
             _ => {}
         }
     }

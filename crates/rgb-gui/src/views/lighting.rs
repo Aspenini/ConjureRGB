@@ -1,17 +1,18 @@
+use super::lifecycle::choose;
 use super::{ask, color_button, heading, muted, picker, scroller, setting, slider, strong};
 use crate::icons;
 use crate::state::{ColorTarget, State};
 use crate::theme::{PAGE, stage};
 use rexf::{ParameterKind, Value};
-use rgb_core::Sense;
 use rgb_core::ipc::{EffectEntry, LightingChange};
+use rgb_core::{Listen, Sense};
 use rune::{Color, Cx, El, FileDialogOptions, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
 
 const STAGE_HEIGHT: f32 = 212.0;
 const LIST: f32 = 268.0;
 
-pub fn view(s: &State, cx: &Cx<State>, k: &Kit) -> El {
+pub fn view(s: &State, cx: &Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     s.preview.set_size(cx.window_width() - PAGE * 2.0, STAGE_HEIGHT);
     let lower = row()
         .w_full()
@@ -19,7 +20,7 @@ pub fn view(s: &State, cx: &Cx<State>, k: &Kit) -> El {
         .min_h(0.0)
         .gap(40.0)
         .child(effects(s, k))
-        .child(scroller("controls", k, controls(s, k).pb(PAGE)).grow(1.0));
+        .child(scroller("controls", k, controls(s, k, layer).pb(PAGE)).grow(1.0));
     col()
         .key("lighting")
         .w_full()
@@ -203,7 +204,7 @@ fn effect_row(s: &State, k: &Kit, e: &EffectEntry) -> El {
 /// Speed runs on a logarithmic slider, so half and double are equally far from normal.
 const SPEED: std::ops::RangeInclusive<f32> = -3.0..=2.0;
 
-fn controls(s: &State, k: &Kit) -> El {
+fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let l = &s.status.lighting;
     let brightness = Slider::new("brightness", l.brightness as f32)
         .range(0.0..=1.0)
@@ -238,6 +239,8 @@ fn controls(s: &State, k: &Kit) -> El {
         .flat_map(|d| d.parameters.iter().filter(|p| !rgb_effects::is_live(d, &p.id)))
         .collect();
     let follows = document.and_then(|d| following(s, d));
+    let hears = document.is_some_and(|d| rgb_effects::senses(d).contains(&Sense::Sound));
+    let source = hears.then(|| listen_to(s, k, layer));
     let own = (!parameters.is_empty() || follows.is_some()).then(|| {
         let reset = s.is_customized().then(|| {
             Button::new("Reset")
@@ -257,6 +260,7 @@ fn controls(s: &State, k: &Kit) -> El {
                     .child(heading(k, "This effect"))
                     .children(reset),
             )
+            .children(source)
             .children(follows.map(|f| muted(k, f).key("following")))
             .children(parameters.into_iter().map(|p| parameter(s, k, p)))
     });
@@ -267,6 +271,35 @@ fn controls(s: &State, k: &Kit) -> El {
         .gap(28.0)
         .children(own)
         .child(col().w_full().gap(18.0).child(heading(k, "All effects")).child(general))
+}
+
+const EVERYTHING: &str = "Everything this PC plays";
+
+/// The choice of whose sound to follow.
+fn listen_to(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let chosen = match &s.status.lighting.listen {
+        Listen::App(app) => Some(app),
+        Listen::Everything => None,
+    };
+    // The chosen app stays in the list while it is closed.
+    let closed = chosen.filter(|c| !s.sound_apps.iter().any(|a| a.file == c.file));
+    let apps: Vec<_> = closed.into_iter().chain(&s.sound_apps).cloned().collect();
+    let mut options = vec![EVERYTHING];
+    options.extend(apps.iter().map(|a| a.name.as_str()));
+    let current = chosen.and_then(|c| apps.iter().find(|a| a.file == c.file));
+    let current = current.map_or(EVERYTHING, |a| a.name.as_str());
+    let title = "Listen to";
+    let pick = {
+        let apps = apps.clone();
+        move |s: &mut State, name: &str| {
+            let app = apps.iter().find(|a| a.name == name && name != EVERYTHING);
+            let listen = app.map_or(Listen::Everything, |a| Listen::App(a.clone()));
+            s.change(LightingChange { listen: Some(listen), ..Default::default() });
+        }
+    };
+    let ask = State::find_sound_apps;
+    let menu = choose(s, k, layer, "listen".into(), title, &options, current, ask, pick);
+    setting(k, title, Some("Apps appear here once they have played something."), menu)
 }
 
 /// What the effect follows and how that is going, for effects that follow anything.
@@ -280,12 +313,18 @@ fn following(s: &State, document: &rexf::Document) -> Option<String> {
     if let Some(problem) = &live.problem {
         return Some(problem.clone());
     }
-    Some(match (sense, live.gpu_temperature) {
+    Some(match (sense, live.gpu_temperature.or(live.cpu_power)) {
         (Sense::Sound, _) => {
-            "Listening to what this PC plays, not to a microphone. Nothing is recorded.".into()
+            let whose = match &s.status.lighting.listen {
+                Listen::App(app) => format!("only to {}", app.name),
+                Listen::Everything => "to what this PC plays".into(),
+            };
+            format!("Listening {whose}, not to a microphone. Nothing is recorded.")
         }
         (Sense::GpuTemperature, Some(now)) => format!("The graphics card is at {now:.0} °C."),
         (Sense::GpuTemperature, None) => "Reading the graphics card's temperature.".into(),
+        (Sense::CpuPower, Some(now)) => format!("The processor is using {now:.0} watts."),
+        (Sense::CpuPower, None) => "Reading how much power the processor uses.".into(),
     })
 }
 

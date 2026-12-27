@@ -11,7 +11,7 @@ mod log;
 mod paths;
 
 pub use device::*;
-pub use live::{Analyzer, Live, Sense, Sensor};
+pub use live::{Analyzer, Listen, Live, Sense, Sensor, SoundApp};
 pub use log::{LogLevel, Logger};
 pub use paths::{HOME_VARIABLE, Paths, stable_hash};
 

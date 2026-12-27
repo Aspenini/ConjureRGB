@@ -23,6 +23,7 @@ ConjureRGB command line
   conjure set <parameter> <value>     Change a parameter of the current effect
   conjure reset [parameter]           Return parameters to their defaults
   conjure speed <0.1-4>               Playback speed
+  conjure listen [app | everything]   Whose sound to follow; alone, lists the apps
   conjure brightness <0-100> [device] Overall brightness, or one device's
   conjure play | pause
 
@@ -163,6 +164,32 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
                 send(&mut client, Request::SetParameter { effect, parameter, value: None })?;
             }
         }
+        ["listen"] => {
+            let mut client = connect(&paths)?;
+            let now = status(&mut client)?.lighting.listen;
+            let mark = |on| if on { "*" } else { " " };
+            println!("{} Everything this PC plays", mark(now == Listen::Everything));
+            for app in sound_apps(&mut client)? {
+                let on = matches!(&now, Listen::App(a) if a.file == app.file);
+                println!("{} {} ({})", mark(on), app.name, app.file);
+            }
+            if let Listen::App(app) = &now {
+                println!("Following only {}.", app.name);
+            }
+        }
+        ["listen", what] => {
+            let mut client = connect(&paths)?;
+            let listen = if what.eq_ignore_ascii_case("everything") {
+                Listen::Everything
+            } else {
+                let is_it = |a: &SoundApp| {
+                    a.file.eq_ignore_ascii_case(what) || a.name.eq_ignore_ascii_case(what)
+                };
+                let app = sound_apps(&mut client)?.into_iter().find(is_it);
+                Listen::App(app.ok_or("no app with that name has played sound yet")?)
+            };
+            change(&mut client, LightingChange { listen: Some(listen), ..Default::default() })?;
+        }
         ["speed", value] => {
             let speed = within(value, *config::SPEED.start(), *config::SPEED.end())?;
             change(
@@ -232,6 +259,13 @@ fn status(client: &mut Client) -> Result<Status, String> {
 fn effects(client: &mut Client) -> Result<Vec<EffectEntry>, String> {
     match request(client, Request::Effects)? {
         Response::Effects { effects } => Ok(effects),
+        other => Err(unexpected(&other)),
+    }
+}
+
+fn sound_apps(client: &mut Client) -> Result<Vec<SoundApp>, String> {
+    match request(client, Request::SoundApps)? {
+        Response::SoundApps { apps } => Ok(apps),
         other => Err(unexpected(&other)),
     }
 }

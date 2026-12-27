@@ -10,6 +10,9 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Starts following something, and for sound whose.
+pub type OpenSensor = Box<dyn Fn(Sense, &Listen) -> Box<dyn Sensor> + Send + Sync>;
+
 /// What the engine needs from the program around it.
 pub struct Environment {
     pub paths: Paths,
@@ -17,7 +20,9 @@ pub struct Environment {
     /// Names other lighting software that is running.
     pub conflicts: Box<dyn Fn() -> Vec<String> + Send + Sync>,
     /// Starts following sound or a temperature. Called only while an effect needs it.
-    pub sensors: Box<dyn Fn(Sense) -> Box<dyn Sensor> + Send + Sync>,
+    pub sensors: OpenSensor,
+    /// The apps whose sound could be followed.
+    pub sound_apps: Box<dyn Fn() -> Vec<SoundApp> + Send + Sync>,
     /// Adds or removes the login entry.
     pub start_at_login: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
 }
@@ -436,7 +441,10 @@ impl Shared {
         state.sensors.retain(|(sense, _)| wanted.contains(sense));
         for sense in wanted {
             if !state.sensors.iter().any(|(s, _)| s == sense) {
-                state.sensors.push((*sense, (self.environment.sensors)(*sense)));
+                state.sensors.push((
+                    *sense,
+                    (self.environment.sensors)(*sense, &state.config.lighting.listen),
+                ));
             }
         }
         let live = (!state.sensors.is_empty()).then(|| {
@@ -673,6 +681,9 @@ impl Shared {
                 Some((self.environment.conflicts)())
             }
             Request::Diagnostics => return Ok(Response::Diagnostics { report: self.report() }),
+            Request::SoundApps => {
+                return Ok(Response::SoundApps { apps: (self.environment.sound_apps)() });
+            }
             Request::SetSettings { settings } => {
                 self.apply_start_at_login(settings)?;
                 None
@@ -703,7 +714,7 @@ impl Shared {
                 return Ok(Response::Effects { effects: effects.collect() });
             }
             Request::Quit => return Ok(Response::Ok),
-            Request::Diagnostics => unreachable!("answered above"),
+            Request::Diagnostics | Request::SoundApps => unreachable!("answered above"),
             Request::SetLighting { change } => {
                 let effect = match change.effect {
                     Some(name) => {
@@ -719,6 +730,13 @@ impl Shared {
                 lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
                 lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
                 lighting.paused = change.paused.unwrap_or(lighting.paused);
+                if let Some(listen) = change.listen
+                    && listen != lighting.listen
+                {
+                    lighting.listen = listen;
+                    // It is opened again for the new choice.
+                    state.sensors.retain(|(sense, _)| *sense != Sense::Sound);
+                }
                 state.config.sanitize();
                 if reload {
                     state.load_player();

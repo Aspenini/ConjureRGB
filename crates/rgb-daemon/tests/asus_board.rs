@@ -104,7 +104,8 @@ fn start(name: &str, bus: &Bus) -> Engine {
         paths: Paths { config: dir.clone(), data: dir, instance: None },
         backends: vec![Box::new(bus.clone())],
         conflicts: Box::new(Vec::new),
-        sensors: Box::new(|sense| Box::new(MockSensor::new(sense))),
+        sensors: Box::new(|sense, _| Box::new(MockSensor::new(sense))),
+        sound_apps: Box::new(Vec::new),
         start_at_login: Box::new(|_| Ok(())),
     });
     wait("the first scan", || !status(&engine).scanning);

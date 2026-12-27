@@ -3,9 +3,12 @@
 
 #![cfg(windows)]
 
+pub mod apps;
 mod client;
+mod com;
 mod nvml;
 pub mod pipe;
+mod power;
 pub mod sensors;
 pub mod shell;
 mod sound;

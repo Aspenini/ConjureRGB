@@ -14,7 +14,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     let k = theme::kit(cx.system_dark());
     let mut layer = Vec::new();
     let page = match s.page {
-        Page::Lighting => lighting::view(s, cx, &k),
+        Page::Lighting => lighting::view(s, cx, &k, &mut layer),
         Page::Devices => devices::view(s, &k, &mut layer),
         Page::Settings => settings::view(s, &k, &mut layer),
     };

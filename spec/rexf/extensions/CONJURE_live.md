@@ -1,7 +1,7 @@
 # CONJURE_live
 
-An extension to [REXF](../SPECIFICATION.md) for effects that follow the sound a computer plays, or a
-temperature. It names parameters whose value comes from a reading instead of a person.
+An extension to [REXF](../SPECIFICATION.md) for effects that follow the sound a computer plays, a
+temperature or power use. It names parameters whose value comes from a reading instead of a person.
 
 The effect stays an ordinary REXF file. Section 6.2 lets a host supply a value for any parameter, and
 that is all a host does here, many times a second. A reader that does not know the extension shows the
@@ -34,10 +34,16 @@ This text is available under [CC-BY-4.0](https://creativecommons.org/licenses/by
 | --- | --- | --- |
 | `sound.level` | Loudness of everything the computer plays | 0, 1 |
 | `sound.bass`, `sound.middle`, `sound.treble` | Loudness up to about 150 Hz, up to about 2500 Hz, and above | 0, 1 |
+| `sound.pitch` | How high the sound is; the middle is what has been usual for the last several seconds | 0, 1 |
+| `sound.flow` | A position that moves on with the sound, jumps ahead on beats, and starts over at 1 | 0, 1 |
 | `gpu.temperature` | The warmest graphics card, in degrees Celsius | 40, 80 |
+| `cpu.power` | What all processors together use, in watts | 40, 160 |
 
 Loudness is 0 in silence and 1 at the loudest of the last several seconds, so that the volume setting
 does not matter.
+
+`sound.flow` suits the `phase` of a gradient, or `at` in a palette, whose `wrap` is `repeat`: starting
+over then cannot be seen. How a host finds pitch and beats is up to it.
 
 ## Value
 

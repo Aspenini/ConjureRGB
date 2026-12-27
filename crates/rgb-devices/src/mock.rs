@@ -60,7 +60,8 @@ impl Control for MockDevice {
     }
 }
 
-/// Made-up readings: a beat twice a second, and a card that warms up and cools down.
+/// Made-up readings: a beat twice a second with a tune, and a card and a processor that get busy
+/// and rest.
 pub struct MockSensor {
     sense: Sense,
     start: std::time::Instant,
@@ -81,9 +82,12 @@ impl Sensor for MockSensor {
                 live.bass = (-since(0.5) * 6.0).exp();
                 live.treble = (-since(0.25) * 14.0).exp() * 0.6;
                 live.middle = 0.5 + 0.3 * (t * 1.7).sin();
-                live.level = 0.25 + 0.6 * live.bass;
+                live.level = 0.15 + 0.75 * live.bass;
+                live.pitch = 0.5 + 0.5 * ((t * 4.0).floor() * 2.4).sin();
+                live.flow = ((t * 2.0).floor() * 0.21 + t * 0.05).fract();
             }
             Sense::GpuTemperature => live.gpu_temperature = Some(60.0 - 22.0 * (t * 0.3).cos()),
+            Sense::CpuPower => live.cpu_power = Some(100.0 - 65.0 * (t * 0.7).cos()),
         }
     }
 }

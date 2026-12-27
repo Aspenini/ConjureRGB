@@ -3,7 +3,7 @@
 use crate::state::{ColorTarget, Engine, Page, State};
 use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
 use rgb_core::ipc::{DeviceState, DeviceStatus, EffectEntry};
-use rgb_core::{Backend, Live};
+use rgb_core::{Backend, Listen, Live, SoundApp};
 use rgb_devices::mock::MockBackend;
 use rgb_effects::Library;
 
@@ -26,6 +26,21 @@ pub const SCENES: &[Scene] = &[
         let style = rexf::Value::Text("meter".into());
         s.set_parameter("style", Some(style));
         follow(s, Live { level: 0.55, bass: 0.7, treble: 0.2, ..Default::default() });
+    }),
+    ("listen", |s| {
+        s.status.lighting.effect = "org.conjurergb.music".into();
+        fill(s, Page::Lighting);
+        let app = |name: &str| SoundApp { file: format!("{name}.exe"), name: name.into() };
+        s.sound_apps = vec![app("Browser"), app("Game"), app("Music Player")];
+        s.status.lighting.listen = Listen::App(app("Music Player"));
+        s.open = Some("listen".into());
+        let live = Live { level: 0.8, bass: 0.2, middle: 0.5, pitch: 0.8, ..Default::default() };
+        follow(s, live);
+    }),
+    ("power", |s| {
+        s.status.lighting.effect = "org.conjurergb.cpu-power".into();
+        fill(s, Page::Lighting);
+        follow(s, Live { cpu_power: Some(96.0), ..Default::default() });
     }),
     ("temperature", |s| {
         s.status.lighting.effect = "org.conjurergb.gpu-temperature".into();

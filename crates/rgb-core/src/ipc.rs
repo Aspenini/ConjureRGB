@@ -3,12 +3,12 @@
 //! Each message is one line of JSON. A client sends a [`Request`] and reads one [`Response`].
 
 use crate::config::{DevicePrefs, Settings};
-use crate::{DeviceInfo, Live, config::Lighting};
+use crate::{DeviceInfo, Listen, Live, SoundApp, config::Lighting};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -54,6 +54,8 @@ pub enum Request {
         led: Option<OneLed>,
     },
     Rescan,
+    /// Asks which apps have sound that could be followed.
+    SoundApps,
     SetSettings {
         settings: Settings,
     },
@@ -91,6 +93,8 @@ pub struct LightingChange {
     pub reverse: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listen: Option<Listen>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -101,6 +105,7 @@ pub enum Response {
     Effects { effects: Vec<EffectEntry> },
     Imported { effect: String, warnings: Vec<String> },
     Diagnostics { report: String },
+    SoundApps { apps: Vec<SoundApp> },
     Error { message: String },
 }
 

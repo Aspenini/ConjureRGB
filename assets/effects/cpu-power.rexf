@@ -1,0 +1,97 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "CPU Power",
+    "id": "org.conjurergb.cpu-power",
+    "description": "From calm to hot colors as the processor works harder.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "power"
+    ]
+  },
+  "duration": 10,
+  "parameters": [
+    {
+      "id": "colors",
+      "label": "Colors, idle to busy",
+      "type": "palette",
+      "minStops": 2,
+      "maxStops": 12,
+      "default": [
+        "#00c8ff",
+        "#5a3cff",
+        "#ff2f92",
+        "#ff5a00"
+      ]
+    },
+    {
+      "id": "idle",
+      "label": "Idle",
+      "type": "number",
+      "min": 0,
+      "max": 150,
+      "step": 5,
+      "unit": "W",
+      "default": 40
+    },
+    {
+      "id": "busy",
+      "label": "Busy",
+      "type": "number",
+      "min": 20,
+      "max": 400,
+      "step": 5,
+      "unit": "W",
+      "default": 160
+    },
+    {
+      "id": "load",
+      "label": "Load",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.33
+    }
+  ],
+  "layers": [
+    {
+      "type": "solid",
+      "color": {
+        "palette": {
+          "stops": {
+            "param": "colors"
+          },
+          "interpolation": "oklab",
+          "wrap": "clamp"
+        },
+        "at": {
+          "param": "load"
+        }
+      }
+    }
+  ],
+  "extensionsUsed": [
+    "CONJURE_live"
+  ],
+  "extensions": {
+    "CONJURE_live": {
+      "parameters": {
+        "load": {
+          "input": "cpu.power",
+          "from": {
+            "param": "idle"
+          },
+          "to": {
+            "param": "busy"
+          }
+        }
+      }
+    }
+  }
+}

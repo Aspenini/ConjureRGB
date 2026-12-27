@@ -13,4 +13,4 @@
 mod engine;
 mod worker;
 
-pub use engine::{Engine, Environment, StopReason};
+pub use engine::{Engine, Environment, OpenSensor, StopReason};
