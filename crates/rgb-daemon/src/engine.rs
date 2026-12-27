@@ -288,19 +288,21 @@ impl State {
     }
 
     /// Prepares the selected effect, falling back to the first one if it no longer exists.
+    /// Gets the selected effect ready, with its values, direction and brightness.
     fn load_player(&mut self) {
         let lighting = &mut self.config.lighting;
         let effect = self.library.get(&lighting.effect).or(self.library.effects().first());
         self.player = effect.and_then(|effect| {
             lighting.effect.clone_from(&effect.id);
             let values = lighting.parameters.get(&effect.id).cloned().unwrap_or_default();
-            Player::new(&effect.document, &values, lighting.reverse).ok()
+            Player::new(&effect.document, &values, lighting.now().reverse).ok()
         });
+        self.arrange_all();
     }
 
     fn update_rate(&mut self, now: Instant) {
         let lighting = &self.config.lighting;
-        self.clock.set_rate(now, if lighting.paused { 0.0 } else { lighting.speed });
+        self.clock.set_rate(now, if lighting.paused { 0.0 } else { lighting.now().speed });
     }
 
     /// Applies a device's preferences to how it is drawn.
@@ -309,7 +311,7 @@ impl State {
         let default = DevicePrefs::default();
         let prefs = self.config.devices.get(id).unwrap_or(&default);
         device.layout = Layout::new(&device.info.zones, prefs);
-        device.correction = Correction::new(prefs, self.config.lighting.brightness);
+        device.correction = Correction::new(prefs, self.config.lighting.now().brightness);
         device.stale = true;
     }
 
@@ -715,39 +717,29 @@ impl Shared {
             }
             Request::Quit => return Ok(Response::Ok),
             Request::Diagnostics | Request::SoundApps => unreachable!("answered above"),
-            Request::SetLighting { change } => {
-                let effect = match change.effect {
-                    Some(name) => {
-                        Some(state.library.find(&name).ok_or("there is no such effect")?.id.clone())
-                    }
-                    None => None,
-                };
-                let lighting = &mut state.config.lighting;
-                let reload = effect.is_some() || change.reverse.is_some();
-                let restart = effect.as_ref().is_some_and(|e| *e != lighting.effect);
-                lighting.effect = effect.unwrap_or_else(|| lighting.effect.clone());
-                lighting.speed = change.speed.unwrap_or(lighting.speed);
-                lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
-                lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
-                lighting.paused = change.paused.unwrap_or(lighting.paused);
-                if let Some(listen) = change.listen
-                    && listen != lighting.listen
-                {
-                    lighting.listen = listen;
+            Request::SetLighting { mut change } => {
+                if let Some(name) = &change.effect {
+                    let found = state.library.find(name).ok_or("there is no such effect")?;
+                    change.effect = Some(found.id.clone());
+                }
+                let before = state.config.lighting.clone();
+                change.apply(&mut state.config.lighting);
+                let lighting = &state.config.lighting;
+                if lighting.listen != before.listen {
                     // It is opened again for the new choice.
                     state.sensors.retain(|(sense, _)| *sense != Sense::Sound);
                 }
-                state.config.sanitize();
-                if reload {
+                let restart = lighting.effect != before.effect;
+                let (playback, played) = (lighting.now(), before.now());
+                if change.effect.is_some() || playback.reverse != played.reverse {
                     state.load_player();
+                } else if playback.brightness != played.brightness {
+                    state.arrange_all();
                 }
                 if restart {
                     state.clock.restart(now);
                 }
                 state.update_rate(now);
-                if change.brightness.is_some() {
-                    state.arrange_all();
-                }
             }
             Request::SetParameter { effect, parameter, value } => {
                 let found = state.library.find(&effect).ok_or("there is no such effect")?;
@@ -880,14 +872,17 @@ impl Shared {
                     state.config.lighting.effect.clone_from(&effect);
                     state.clock.restart(now);
                     state.load_player();
+                    state.update_rate(now);
                 }
                 response = Response::Imported { effect, warnings };
             }
             Request::DeleteEffect { effect } => {
                 state.library.delete(&effect)?;
                 state.config.lighting.parameters.remove(&effect);
+                state.config.lighting.playback.remove(&effect);
                 state.effects_revision += 1;
                 state.load_player();
+                state.update_rate(now);
             }
         }
         state.touch();
@@ -915,8 +910,8 @@ impl Shared {
             out,
             "Effect {} at {:.0}% brightness, {}x speed{}",
             l.effect,
-            l.brightness * 100.0,
-            l.speed,
+            l.now().brightness * 100.0,
+            l.now().speed,
             if l.paused { ", paused" } else { "" }
         );
         let conflicts =

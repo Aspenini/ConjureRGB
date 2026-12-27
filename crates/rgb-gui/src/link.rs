@@ -191,11 +191,14 @@ fn coalesce(messages: Vec<Message>) -> Vec<Message> {
 fn replaces(new: &Request, old: &Request) -> bool {
     match (new, old) {
         (Request::SetLighting { change: n }, Request::SetLighting { change: o }) => {
+            // Most of these belong to the selected effect, so they do not outlive a new one.
             o.effect.is_none()
+                && n.effect.is_none()
                 && (o.speed.is_none() || n.speed.is_some())
                 && (o.brightness.is_none() || n.brightness.is_some())
                 && (o.reverse.is_none() || n.reverse.is_some())
                 && (o.paused.is_none() || n.paused.is_some())
+                && (o.listen.is_none() || n.listen.is_some())
         }
         (
             Request::SetParameter { effect: ne, parameter: np, .. },
@@ -213,6 +216,7 @@ fn replaces(new: &Request, old: &Request) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rgb_core::Listen;
     use rgb_core::ipc::LightingChange;
 
     #[test]
@@ -223,13 +227,29 @@ mod tests {
         let level = |v| Request::SetLighting {
             change: LightingChange { brightness: Some(v), ..Default::default() },
         };
-        let requests =
-            [speed(1.0), speed(2.0), speed(3.0), level(0.5), speed(4.0), Request::Rescan];
+        let other = |effect: &str| Request::SetLighting {
+            change: LightingChange { effect: Some(effect.into()), ..Default::default() },
+        };
+        let listen = Request::SetLighting {
+            change: LightingChange { listen: Some(Listen::Everything), ..Default::default() },
+        };
+        let requests = [
+            speed(1.0),
+            speed(2.0),
+            speed(3.0),
+            level(0.5),
+            speed(4.0),
+            other("a"),
+            speed(5.0),
+            listen,
+            level(0.7),
+            Request::Rescan,
+        ];
         let messages = requests.into_iter().zip(1..).map(|(r, n)| Message::Send(n, r)).collect();
         let kept: Vec<u64> = coalesce(messages)
             .iter()
             .map(|m| if let Message::Send(n, _) = m { *n } else { 0 })
             .collect();
-        assert_eq!(kept, [3, 4, 5, 6]);
+        assert_eq!(kept, [3, 4, 5, 6, 7, 8, 9, 10]);
     }
 }

@@ -26,12 +26,22 @@ pub struct Lighting {
     pub effect: String,
     /// Values picked for each effect's parameters, by effect id. Defaults are not stored.
     pub parameters: BTreeMap<String, rexf::Values>,
-    pub speed: f64,
-    pub brightness: f64,
-    pub reverse: bool,
+    /// How effects play that have no entry in `playback`. It is what older versions used for all.
+    #[serde(flatten)]
+    pub usual: Playback,
+    /// How each effect plays, by effect id, once that has been changed.
+    pub playback: BTreeMap<String, Playback>,
     pub paused: bool,
     /// For effects that follow sound.
     pub listen: crate::Listen,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playback {
+    pub speed: f64,
+    pub brightness: f64,
+    pub reverse: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -156,12 +166,17 @@ impl Default for Lighting {
         Lighting {
             effect: "org.conjurergb.neon-shift".into(),
             parameters: BTreeMap::new(),
-            speed: 1.0,
-            brightness: 1.0,
-            reverse: false,
+            usual: Playback::default(),
+            playback: BTreeMap::new(),
             paused: false,
             listen: Default::default(),
         }
+    }
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Playback { speed: 1.0, brightness: 1.0, reverse: false }
     }
 }
 
@@ -222,6 +237,30 @@ fn within(v: f64, range: std::ops::RangeInclusive<f64>, fallback: f64) -> f64 {
     if v.is_finite() { v.clamp(*range.start(), *range.end()) } else { fallback }
 }
 
+impl Playback {
+    fn sanitize(&mut self) {
+        self.speed = within(self.speed, SPEED, 1.0);
+        self.brightness = within(self.brightness, 0.0..=1.0, 1.0);
+    }
+}
+
+impl Lighting {
+    /// How the selected effect plays.
+    pub fn now(&self) -> Playback {
+        self.playback.get(&self.effect).copied().unwrap_or(self.usual)
+    }
+
+    /// Changes how the selected effect plays, and no other. What is usual is not stored.
+    pub fn play(&mut self, mut playback: Playback) {
+        playback.sanitize();
+        if playback == self.usual {
+            self.playback.remove(&self.effect);
+        } else {
+            self.playback.insert(self.effect.clone(), playback);
+        }
+    }
+}
+
 impl DevicePrefs {
     pub fn sanitize(&mut self) {
         self.brightness = within(self.brightness, 0.0..=1.0, 1.0);
@@ -236,8 +275,8 @@ impl Config {
     /// Brings hand-edited or older values back into range.
     pub fn sanitize(&mut self) {
         self.version = VERSION;
-        self.lighting.speed = within(self.lighting.speed, SPEED, 1.0);
-        self.lighting.brightness = within(self.lighting.brightness, 0.0..=1.0, 1.0);
+        self.lighting.usual.sanitize();
+        self.lighting.playback.values_mut().for_each(Playback::sanitize);
         self.settings.fps = self.settings.fps.clamp(*FPS.start(), *FPS.end());
         self.devices.values_mut().for_each(DevicePrefs::sanitize);
     }
@@ -305,11 +344,29 @@ mod tests {
     fn saves_and_loads() {
         let path = scratch("round-trip");
         let mut config = Config::default();
-        config.lighting.speed = 2.5;
+        config.lighting.play(Playback { speed: 2.5, ..Default::default() });
         config.devices.insert("a".into(), DevicePrefs { enabled: true, ..Default::default() });
         config.save(&path).unwrap();
         assert_eq!(Config::load(&path), (config, None));
         assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn each_effect_plays_in_its_own_way() {
+        // As older versions wrote it, with one brightness for all effects.
+        let old = r#"{"effect":"a","speed":2.0,"brightness":0.5,"reverse":true}"#;
+        let mut lighting: Lighting = serde_json::from_str(old).unwrap();
+        let usual = Playback { speed: 2.0, brightness: 0.5, reverse: true };
+        assert_eq!(lighting.now(), usual);
+        let own = Playback { speed: 1.0, brightness: 0.8, reverse: false };
+        lighting.play(own);
+        lighting = serde_json::from_str(&serde_json::to_string(&lighting).unwrap()).unwrap();
+        assert_eq!(lighting.now(), own);
+        lighting.effect = "b".into();
+        assert_eq!(lighting.now(), usual, "others stay as they were");
+        lighting.effect = "a".into();
+        lighting.play(usual);
+        assert!(lighting.playback.is_empty());
     }
 
     #[test]
@@ -333,7 +390,7 @@ mod tests {
         write_atomic(&path, br#"{"lighting":{"speed":900},"devices":{"a":{"gamma":-1}}}"#).unwrap();
         let (config, problem) = Config::load(&path);
         assert_eq!(problem, None);
-        assert_eq!(config.lighting.speed, 4.0);
+        assert_eq!(config.lighting.now().speed, 4.0);
         assert_eq!(config.devices["a"].gamma, 0.5);
         assert!(!config.devices["a"].enabled, "a device is never enabled by default");
         assert_eq!(config.version, VERSION);

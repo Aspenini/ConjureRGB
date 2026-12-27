@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -79,7 +79,8 @@ pub struct OneLed {
     pub index: usize,
 }
 
-/// Fields left out stay as they are.
+/// Fields left out stay as they are. Speed, brightness and direction are those of the selected
+/// effect, which is the new one if the change also selects one.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LightingChange {
@@ -164,6 +165,24 @@ pub struct EffectEntry {
     pub id: String,
     pub built_in: bool,
     pub document: rexf::Document,
+}
+
+impl LightingChange {
+    /// Makes the change, apart from checking that the effect exists.
+    pub fn apply(&self, lighting: &mut Lighting) {
+        if let Some(effect) = &self.effect {
+            lighting.effect.clone_from(effect);
+        }
+        let mut playback = lighting.now();
+        playback.speed = self.speed.unwrap_or(playback.speed);
+        playback.brightness = self.brightness.unwrap_or(playback.brightness);
+        playback.reverse = self.reverse.unwrap_or(playback.reverse);
+        lighting.play(playback);
+        lighting.paused = self.paused.unwrap_or(lighting.paused);
+        if let Some(listen) = &self.listen {
+            lighting.listen.clone_from(listen);
+        }
+    }
 }
 
 /// Writes one message as a line.

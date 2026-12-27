@@ -205,7 +205,7 @@ fn effect_row(s: &State, k: &Kit, e: &EffectEntry) -> El {
 const SPEED: std::ops::RangeInclusive<f32> = -3.0..=2.0;
 
 fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
-    let l = &s.status.lighting;
+    let l = s.status.lighting.now();
     let brightness = Slider::new("brightness", l.brightness as f32)
         .range(0.0..=1.0)
         .step(0.01)
@@ -220,12 +220,12 @@ fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let reverse =
         Switch::new(l.reverse).key("reverse").label("Play backwards").hide_label().on_toggle(
             |s: &mut State| {
-                let reverse = Some(!s.status.lighting.reverse);
+                let reverse = Some(!s.status.lighting.now().reverse);
                 s.change(LightingChange { reverse, ..Default::default() });
             },
         );
     let speed_text = format!("{}×", (l.speed * 100.0).round() / 100.0);
-    let general = col()
+    let playback = col()
         .w_full()
         .gap(18.0)
         .child(slider(k, "brightness", "Brightness", percent(l.brightness), brightness, false))
@@ -241,36 +241,30 @@ fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let follows = document.and_then(|d| following(s, d));
     let hears = document.is_some_and(|d| rgb_effects::senses(d).contains(&Sense::Sound));
     let source = hears.then(|| listen_to(s, k, layer));
-    let own = (!parameters.is_empty() || follows.is_some()).then(|| {
-        let reset = s.is_customized().then(|| {
-            Button::new("Reset")
-                .variant(ButtonVariant::GhostMuted)
-                .on_press(|s: &mut State| s.reset_parameters())
-                .build(k)
-        });
-        col()
-            .w_full()
-            .gap(18.0)
-            .child(
-                row()
-                    .w_full()
-                    .h(24.0)
-                    .center_y()
-                    .justify_between()
-                    .child(heading(k, "This effect"))
-                    .children(reset),
-            )
-            .children(source)
-            .children(follows.map(|f| muted(k, f).key("following")))
-            .children(parameters.into_iter().map(|p| parameter(s, k, p)))
+    let reset = s.is_customized().then(|| {
+        Button::new("Reset")
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(|s: &mut State| s.reset_effect())
+            .build(k)
+            .key("reset")
     });
+    let title = row()
+        .w_full()
+        .h(24.0)
+        .center_y()
+        .justify_between()
+        .child(heading(k, "This effect"))
+        .children(reset);
     col()
         .w_full()
         .max_w(620.0)
         .pr(4.0)
-        .gap(28.0)
-        .children(own)
-        .child(col().w_full().gap(18.0).child(heading(k, "All effects")).child(general))
+        .gap(18.0)
+        .child(title)
+        .children(source)
+        .children(follows.map(|f| muted(k, f).key("following")))
+        .children(parameters.into_iter().map(|p| parameter(s, k, p)))
+        .child(playback)
 }
 
 const EVERYTHING: &str = "Everything this PC plays";

@@ -21,10 +21,10 @@ ConjureRGB command line
   conjure effects                     Effects and their parameters
   conjure apply <effect | file.rexf>  Play an effect; a file is imported first
   conjure set <parameter> <value>     Change a parameter of the current effect
-  conjure reset [parameter]           Return parameters to their defaults
-  conjure speed <0.1-4>               Playback speed
+  conjure reset [parameter]           Undo changes to the current effect, or to one parameter
+  conjure speed <0.1-4>               The current effect's speed
   conjure listen [app | everything]   Whose sound to follow; alone, lists the apps
-  conjure brightness <0-100> [device] Overall brightness, or one device's
+  conjure brightness <0-100> [device] The current effect's, or one device's
   conjure play | pause
 
   conjure validate <file.rexf>...     Check effect files; needs no engine
@@ -162,6 +162,16 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             for parameter in which {
                 let effect = effect.id.clone();
                 send(&mut client, Request::SetParameter { effect, parameter, value: None })?;
+            }
+            if rest.is_empty() {
+                let usual = status(&mut client)?.lighting.usual;
+                let playback = LightingChange {
+                    speed: Some(usual.speed),
+                    brightness: Some(usual.brightness),
+                    reverse: Some(usual.reverse),
+                    ..Default::default()
+                };
+                change(&mut client, playback)?;
             }
         }
         ["listen"] => {
@@ -409,8 +419,9 @@ fn print_status(s: &Status) {
     let active = s.devices.iter().filter(|d| d.state == DeviceState::Active).count();
     println!("Engine {} is running", s.version);
     println!("Effect      {}{}", l.effect, if l.paused { " (paused)" } else { "" });
-    println!("Speed       {}x{}", l.speed, if l.reverse { ", reversed" } else { "" });
-    println!("Brightness  {:.0}%", l.brightness * 100.0);
+    let now = l.now();
+    println!("Speed       {}x{}", now.speed, if now.reverse { ", reversed" } else { "" });
+    println!("Brightness  {:.0}%", now.brightness * 100.0);
     println!("Devices     {active} controlled, {} found", s.devices.len());
     if !s.conflicts.is_empty() {
         println!("Conflicts   {}", s.conflicts.join(", "));

@@ -4,7 +4,8 @@ use crate::demo::{fill, follow};
 use crate::link::News;
 use crate::state::{Page, State};
 use crate::views;
-use rgb_core::ipc::DeviceState;
+use rgb_core::config::Playback;
+use rgb_core::ipc::{DeviceState, LightingChange};
 use rgb_core::{Listen, Live, SoundApp, Support};
 use rune::{Env, Runtime, Tx};
 
@@ -101,7 +102,7 @@ fn a_color_can_be_picked_added_and_removed() {
     assert_eq!(exported.metadata.id, None, "a changed effect is a different effect");
     assert_eq!(exported.parameters[0].default_value(), rexf::Value::Stops(state.stops("colors")));
 
-    state.reset_parameters();
+    state.reset_effect();
     assert!(!state.is_customized());
     assert!(state.export().unwrap().1.contains("org.conjurergb.neon-shift"));
 }
@@ -295,4 +296,26 @@ fn one_app_can_be_chosen_and_stays_listed_while_closed() {
     assert_eq!(window.state.status.lighting.listen, app, "it is closed, but still offered");
     choose(&mut window, "listen", 0, 2);
     assert_eq!(window.state.status.lighting.listen, Listen::Everything);
+}
+
+#[test]
+fn speed_brightness_and_direction_belong_to_one_effect() {
+    let mut window = open(Page::Lighting);
+    click(&mut window, "org.conjurergb.wave");
+    assert!(!is_shown(&window, "reset"));
+    click(&mut window, "reverse");
+    window.state.change(LightingChange {
+        speed: Some(2.0),
+        brightness: Some(0.3),
+        ..Default::default()
+    });
+    let own = Playback { speed: 2.0, brightness: 0.3, reverse: true };
+    assert_eq!(window.state.status.lighting.now(), own);
+    click(&mut window, "org.conjurergb.rainbow");
+    assert_eq!(window.state.status.lighting.now(), Playback::default());
+    assert!(!is_shown(&window, "reset"));
+    click(&mut window, "org.conjurergb.wave");
+    assert_eq!(window.state.status.lighting.now(), own);
+    click(&mut window, "reset");
+    assert_eq!(window.state.status.lighting.now(), Playback::default());
 }

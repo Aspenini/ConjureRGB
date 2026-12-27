@@ -1,6 +1,6 @@
 //! The whole engine against simulated devices: no hardware, no pipe, no window.
 
-use rgb_core::config::{Config, DevicePrefs, WakeAction, ZonePrefs};
+use rgb_core::config::{Config, DevicePrefs, Playback, WakeAction, ZonePrefs};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_daemon::{Engine, Environment, StopReason};
@@ -463,4 +463,32 @@ fn only_the_chosen_app_is_followed() {
     choose(&Listen::Everything);
     wait("everything", || heard() == [app.clone(), Listen::Everything]);
     wait("one sensor", || rig.sensors.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn each_effect_keeps_its_own_speed_and_brightness() {
+    let rig = Rig::new("playback");
+    rig.enable(GPU);
+    let brightest = || {
+        let frame = rig.mock(GPU).record().last;
+        frame.iter().map(|c| c.r.max(c.g).max(c.b)).max().unwrap_or(0)
+    };
+    rig.lighting(effect("static"));
+    wait("full brightness", || brightest() == 255);
+    rig.lighting(LightingChange {
+        speed: Some(2.0),
+        brightness: Some(0.2),
+        reverse: Some(true),
+        ..Default::default()
+    });
+    wait("the dimmer effect", || brightest() == 51);
+    // An effect that has not been changed is not affected, neither here nor after a restart.
+    rig.lighting(effect("rainbow"));
+    wait("full brightness again", || brightest() == 255);
+    assert_eq!(rig.status().lighting.now(), Playback::default());
+    rig.engine.stop(StopReason::Exit);
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    rig.lighting(effect("static"));
+    let own = Playback { speed: 2.0, brightness: 0.2, reverse: true };
+    assert_eq!(rig.status().lighting.now(), own);
 }

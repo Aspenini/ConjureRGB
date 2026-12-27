@@ -7,7 +7,7 @@ use crate::finder::{Finder, Next};
 use crate::link::{Link, Message, News};
 use crate::preview::{Preview, swatch};
 use rexf::Value;
-use rgb_core::config::{DevicePrefs, Settings};
+use rgb_core::config::{DevicePrefs, Playback, Settings};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rune::{ColorScheme, Pixels, TextEdit, Tx, tok::motion};
@@ -144,7 +144,7 @@ impl State {
                 let same = connected
                     && status.revision == self.status.revision
                     && status.effects_revision == self.status.effects_revision;
-                let rate = if status.lighting.paused { 0.0 } else { status.lighting.speed };
+                let rate = if status.lighting.paused { 0.0 } else { status.lighting.now().speed };
                 self.preview.sync(status.time, rate);
                 self.preview.set_live(status.live.clone());
                 let shown = |l: &Option<Live>| {
@@ -261,9 +261,9 @@ impl State {
         if let Some(effect) = self.current() {
             let none = rexf::Values::new();
             let values = lighting.parameters.get(&effect.id).unwrap_or(&none);
-            self.preview.set_effect(&effect.document, values, lighting.reverse);
+            self.preview.set_effect(&effect.document, values, lighting.now().reverse);
         }
-        self.preview.set_brightness(lighting.brightness);
+        self.preview.set_brightness(lighting.now().brightness);
     }
 
     pub fn draw_swatches(&mut self) {
@@ -281,17 +281,10 @@ impl State {
     pub fn change(&mut self, change: LightingChange) {
         let lighting = &mut self.status.lighting;
         let restart = change.effect.as_ref().is_some_and(|e| *e != lighting.effect);
-        if let Some(effect) = &change.effect {
-            lighting.effect.clone_from(effect);
+        change.apply(lighting);
+        if change.effect.is_some() {
             self.color = None;
             self.open = None;
-        }
-        lighting.speed = change.speed.unwrap_or(lighting.speed);
-        lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
-        lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
-        lighting.paused = change.paused.unwrap_or(lighting.paused);
-        if let Some(listen) = &change.listen {
-            lighting.listen.clone_from(listen);
         }
         self.load_preview();
         if restart {
@@ -306,10 +299,11 @@ impl State {
         set.cloned().unwrap_or_else(|| parameter.default_value())
     }
 
-    /// Whether any parameter of the current effect differs from its default.
+    /// Whether anything about the current effect has been changed.
     pub fn is_customized(&self) -> bool {
         let lighting = &self.status.lighting;
         lighting.parameters.get(&lighting.effect).is_some_and(|v| !v.is_empty())
+            || lighting.playback.contains_key(&lighting.effect)
     }
 
     pub fn set_parameter(&mut self, parameter: &str, value: Option<Value>) {
@@ -331,11 +325,21 @@ impl State {
         self.send(Request::SetParameter { effect, parameter: parameter.into(), value });
     }
 
-    pub fn reset_parameters(&mut self) {
+    /// Undoes every change to the current effect.
+    pub fn reset_effect(&mut self) {
         self.color = None;
         let set = self.status.lighting.parameters.get(&self.status.lighting.effect);
         let ids: Vec<String> = set.map(|v| v.keys().cloned().collect()).unwrap_or_default();
         ids.iter().for_each(|id| self.set_parameter(id, None));
+        if self.status.lighting.playback.contains_key(&self.status.lighting.effect) {
+            let Playback { speed, brightness, reverse } = self.status.lighting.usual;
+            self.change(LightingChange {
+                speed: Some(speed),
+                brightness: Some(brightness),
+                reverse: Some(reverse),
+                ..Default::default()
+            });
+        }
     }
 
     /// The stops of a palette or colour parameter.
