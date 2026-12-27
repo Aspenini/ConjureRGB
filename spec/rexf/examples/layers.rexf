@@ -1,0 +1,50 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Layers",
+    "id": "org.rexf.examples.layers",
+    "description": "Every gradient shape and blend mode, with parameters of every type.",
+    "authors": [{ "name": "REXF contributors" }],
+    "license": "CC0-1.0"
+  },
+  "duration": 8,
+  "parameters": [
+    { "id": "colors", "type": "palette", "default": ["#0040ff", "#ff0080", "#ffc000"], "minStops": 1, "maxStops": 8 },
+    { "id": "bands", "type": "number", "min": 0.5, "max": 4, "default": 2, "step": 0.5 },
+    { "id": "direction", "type": "choice", "default": "right",
+      "options": [{ "id": "right", "value": 0 }, { "id": "down", "value": 90 }] },
+    { "id": "glow", "type": "boolean", "default": true },
+    { "id": "tint", "type": "color", "default": "#80ff80" }
+  ],
+  "palettes": {
+    "shade": {
+      "stops": [{ "color": "#ffffff", "at": 0 }, { "color": "#404040", "at": 0.7 }, { "color": "#ffffff", "at": 1 }],
+      "wrap": "mirror"
+    }
+  },
+  "background": "#101010",
+  "layers": [
+    {
+      "type": "gradient",
+      "palette": { "stops": { "param": "colors" }, "interpolation": "oklab" },
+      "angle": { "param": "direction" },
+      "frequency": { "param": "bands", "scale": 0.5 },
+      "phase": { "keyframes": [{ "at": 0, "value": 0 }, { "at": 1, "value": 1 }], "repeat": 2 }
+    },
+    { "type": "gradient", "shape": "radial", "palette": "shade", "blend": "multiply", "opacity": 0.8 },
+    {
+      "type": "gradient", "shape": "angular", "blend": "screen", "opacity": 0.5,
+      "visible": { "param": "glow" },
+      "center": [0.25, 0.75],
+      "palette": { "stops": ["#000000", "#4000ff80"], "easing": { "type": "steps", "count": 4 } }
+    },
+    {
+      "type": "solid", "color": { "param": "tint" }, "blend": "add",
+      "opacity": { "keyframes": [
+        { "at": 0, "value": 0, "easing": { "type": "cubic-bezier", "points": [0.42, 0, 0.58, 1] } },
+        { "at": 0.5, "value": 0.25, "easing": "sine" },
+        { "at": 1, "value": 0 }
+      ] }
+    }
+  ]
+}

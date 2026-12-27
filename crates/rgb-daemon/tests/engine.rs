@@ -1,0 +1,301 @@
+//! The whole engine against simulated devices: no hardware, no pipe, no window.
+
+use rgb_core::config::{Config, DevicePrefs, WakeAction};
+use rgb_core::ipc::*;
+use rgb_core::*;
+use rgb_daemon::{Engine, Environment, StopReason};
+use rgb_devices::mock::{MockBackend, MockDevice};
+use std::time::{Duration, Instant};
+
+const GPU: &str = "mock:gpu";
+const BOARD: &str = "mock:motherboard";
+const MOUSE: &str = "mock:mouse";
+
+struct Rig {
+    engine: Engine,
+    backend: MockBackend,
+    paths: Paths,
+}
+
+impl Rig {
+    fn new(name: &str) -> Self {
+        let dir =
+            std::env::temp_dir().join(format!("conjure-engine-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths { config: dir.clone(), data: dir, instance: None };
+        Rig::at(paths, MockBackend::demo())
+    }
+
+    fn at(paths: Paths, backend: MockBackend) -> Self {
+        let engine = Engine::start(Environment {
+            paths: paths.clone(),
+            backends: vec![Box::new(backend.clone())],
+            conflicts: Box::new(Vec::new),
+            start_at_login: Box::new(|_| Ok(())),
+        });
+        let rig = Rig { engine, backend, paths };
+        rig.until("the first scan", |s| !s.scanning);
+        rig
+    }
+
+    fn status(&self) -> Status {
+        match self.engine.handle(Request::Status) {
+            Response::Status(s) => *s,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn until(&self, what: &str, ok: impl Fn(&Status) -> bool) -> Status {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let status = self.status();
+            if ok(&status) {
+                return status;
+            }
+            assert!(Instant::now() < deadline, "waited too long for {what}: {status:#?}");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn ok(&self, request: Request) {
+        let response = self.engine.handle(request.clone());
+        assert!(!matches!(response, Response::Error { .. }), "{request:?} -> {response:?}");
+    }
+
+    fn enable(&self, id: &str) {
+        self.set_enabled(id, true);
+        self.until("control to start", |s| device(s, id).state == DeviceState::Active);
+    }
+
+    fn set_enabled(&self, id: &str, enabled: bool) {
+        self.ok(Request::SetDeviceEnabled {
+            device: id.into(),
+            enabled,
+            accept_experimental: true,
+        });
+    }
+
+    fn lighting(&self, change: LightingChange) {
+        self.ok(Request::SetLighting { change });
+    }
+
+    fn mock(&self, id: &str) -> MockDevice {
+        self.backend.devices.lock().unwrap().iter().find(|d| d.info.id == id).unwrap().clone()
+    }
+}
+
+fn device<'a>(status: &'a Status, id: &str) -> &'a DeviceStatus {
+    status.devices.iter().find(|d| d.info.id == id).unwrap()
+}
+
+fn effect(id: &str) -> LightingChange {
+    LightingChange { effect: Some(format!("org.conjurergb.{id}")), ..Default::default() }
+}
+
+fn wait(what: &str, ok: impl Fn() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !ok() {
+        assert!(Instant::now() < deadline, "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn nothing_is_touched_until_enabled() {
+    let rig = Rig::new("untouched");
+    std::thread::sleep(Duration::from_millis(100));
+    for d in rig.backend.devices.lock().unwrap().iter() {
+        assert_eq!(d.record(), Default::default(), "{}", d.info.name);
+    }
+    rig.enable(MOUSE);
+    wait("frames", || rig.mock(MOUSE).record().frames > 2);
+    assert_eq!(rig.mock(GPU).record().opened, 0);
+    rig.engine.stop(StopReason::Exit);
+    assert_eq!(rig.mock(GPU).record(), Default::default());
+}
+
+#[test]
+fn experimental_needs_confirmation_and_unsupported_never_starts() {
+    let rig = Rig::new("confirm");
+    let ask = |id: &str, accept_experimental| {
+        rig.engine.handle(Request::SetDeviceEnabled {
+            device: id.into(),
+            enabled: true,
+            accept_experimental,
+        })
+    };
+    assert!(matches!(ask(BOARD, false), Response::Error { .. }));
+    assert!(matches!(ask("mock:keyboard", true), Response::Error { .. }));
+    assert!(!device(&rig.status(), BOARD).prefs.enabled);
+    assert_eq!(ask(BOARD, true), Response::Ok);
+    rig.until("start", |s| device(s, BOARD).state == DeviceState::Active);
+    // Remembered from then on.
+    rig.set_enabled(BOARD, false);
+    assert_eq!(ask(BOARD, false), Response::Ok);
+}
+
+#[test]
+fn a_still_effect_is_written_once() {
+    let rig = Rig::new("still");
+    rig.lighting(effect("static"));
+    rig.enable(GPU);
+    wait("a frame", || rig.mock(GPU).record().frames == 1);
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(rig.mock(GPU).record().frames, 1);
+    // A change is written at once, and a paused moving effect is still too.
+    rig.lighting(LightingChange { brightness: Some(0.5), ..Default::default() });
+    wait("the change", || rig.mock(GPU).record().frames == 2);
+    rig.lighting(LightingChange { paused: Some(true), ..effect("rainbow") });
+    wait("the new effect", || rig.mock(GPU).record().frames >= 3);
+    let frames = rig.mock(GPU).record().frames;
+    std::thread::sleep(Duration::from_millis(250));
+    assert_eq!(rig.mock(GPU).record().frames, frames);
+}
+
+#[test]
+fn updates_respect_the_device_limit() {
+    let rig = Rig::new("limit");
+    rig.backend.devices.lock().unwrap()[0].info.max_fps = 10.0;
+    // The limit is read when the device is first seen.
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    rig.lighting(effect("rainbow"));
+    rig.enable(GPU);
+    rig.enable(MOUSE);
+    std::thread::sleep(Duration::from_millis(1000));
+    let (gpu, mouse) = (rig.mock(GPU).record().frames, rig.mock(MOUSE).record().frames);
+    assert!((5..=12).contains(&gpu), "{gpu} writes in a second");
+    assert!((15..=36).contains(&mouse), "{mouse} writes in a second");
+}
+
+#[test]
+fn exit_behaviour_follows_preferences_and_abilities() {
+    let rig = Rig::new("exit");
+    let red = ExitAction::StaticColor { color: Rgb::new(255, 0, 0) };
+    let set = |id: &str, exit| {
+        let prefs = DevicePrefs { exit: Some(exit), ..Default::default() };
+        rig.engine.handle(Request::SetDevicePrefs { device: id.into(), prefs: Box::new(prefs) })
+    };
+    for id in [GPU, MOUSE, BOARD] {
+        rig.enable(id);
+    }
+    assert_eq!(set(GPU, red), Response::Ok);
+    assert!(matches!(set(GPU, ExitAction::Release), Response::Error { .. }), "not offered");
+    assert!(device(&rig.status(), GPU).prefs.enabled, "preferences do not switch it off");
+    rig.engine.stop(StopReason::Exit);
+    assert_eq!(rig.mock(GPU).record().finished, [red]);
+    assert_eq!(rig.mock(MOUSE).record().finished, [ExitAction::KeepLast]);
+
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    rig.until("restart", |s| device(s, MOUSE).state == DeviceState::Active);
+    rig.engine.stop(StopReason::Shutdown);
+    assert_eq!(rig.mock(MOUSE).record().finished[1..], [ExitAction::TurnOff]);
+}
+
+#[test]
+fn disabling_releases_and_reenabling_waits_its_turn() {
+    let rig = Rig::new("disable");
+    rig.enable(MOUSE);
+    for _ in 0..20 {
+        rig.set_enabled(MOUSE, false);
+        rig.set_enabled(MOUSE, true);
+    }
+    rig.set_enabled(MOUSE, false);
+    rig.engine.stop(StopReason::Exit);
+    let record = rig.mock(MOUSE).record();
+    assert_eq!(record.opened as usize, record.finished.len(), "every open was closed");
+    assert!(record.finished.iter().all(|a| *a == ExitAction::Release));
+}
+
+#[test]
+fn unplugging_and_returning() {
+    let rig = Rig::new("hotplug");
+    rig.enable(GPU);
+    rig.enable(MOUSE);
+    let mouse = rig.backend.devices.lock().unwrap().remove(2);
+    *mouse.broken.lock().unwrap() = true;
+    rig.engine.rescan();
+    rig.until("disconnection", |s| device(s, MOUSE).state == DeviceState::Disconnected);
+    assert_eq!(device(&rig.status(), GPU).state, DeviceState::Active, "others carry on");
+    *mouse.broken.lock().unwrap() = false;
+    rig.backend.devices.lock().unwrap().push(mouse);
+    rig.engine.rescan();
+    rig.until("reconnection", |s| device(s, MOUSE).state == DeviceState::Active);
+}
+
+#[test]
+fn a_failed_device_is_retried() {
+    let rig = Rig::new("retry");
+    rig.enable(GPU);
+    let gpu = rig.mock(GPU);
+    *gpu.broken.lock().unwrap() = true;
+    rig.until("failure", |s| matches!(device(s, GPU).state, DeviceState::Failed { .. }));
+    *gpu.broken.lock().unwrap() = false;
+    rig.until("recovery", |s| device(s, GPU).state == DeviceState::Active);
+}
+
+#[test]
+fn sleep_and_wake() {
+    let rig = Rig::new("sleep");
+    rig.enable(GPU);
+    rig.enable(MOUSE);
+    let prefs = DevicePrefs { wake: Some(WakeAction::LeaveAlone), ..Default::default() };
+    rig.ok(Request::SetDevicePrefs { device: MOUSE.into(), prefs: Box::new(prefs) });
+    rig.engine.suspend();
+    let frames = rig.mock(GPU).record().frames;
+    assert_eq!(rig.mock(GPU).record().finished, [ExitAction::TurnOff]);
+    rig.engine.rescan();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(rig.mock(GPU).record().frames, frames, "nothing is written while asleep");
+    rig.engine.resume();
+    let status = rig.until("waking", |s| device(s, GPU).state == DeviceState::Active);
+    assert_eq!(device(&status, MOUSE).state, DeviceState::Asleep);
+}
+
+#[test]
+fn choices_survive_a_restart() {
+    let rig = Rig::new("restart");
+    rig.enable(MOUSE);
+    rig.lighting(LightingChange { speed: Some(2.0), brightness: Some(0.4), ..effect("wave") });
+    let set = |value: rexf::Value| {
+        rig.engine.handle(Request::SetParameter {
+            effect: "org.conjurergb.wave".into(),
+            parameter: "waves".into(),
+            value: Some(value),
+        })
+    };
+    assert_eq!(set(rexf::Value::Number(3.0)), Response::Ok);
+    assert!(matches!(set(rexf::Value::Number(300.0)), Response::Error { .. }));
+    let before = rig.status();
+    rig.engine.stop(StopReason::Exit);
+    let saved = Config::load(&rig.paths.config_file()).0;
+    assert_eq!(saved.lighting, before.lighting);
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    assert_eq!(rig.status().lighting, before.lighting);
+    rig.until("the mouse", |s| device(s, MOUSE).state == DeviceState::Active);
+}
+
+#[test]
+fn identify_flashes_then_returns() {
+    let rig = Rig::new("identify");
+    let identify = || rig.engine.handle(Request::Identify { device: GPU.into() });
+    assert!(matches!(identify(), Response::Error { .. }), "not while it is off");
+    rig.lighting(effect("static"));
+    rig.enable(GPU);
+    wait("a frame", || rig.mock(GPU).record().frames == 1);
+    let normal = rig.mock(GPU).record().last;
+    assert_eq!(identify(), Response::Ok);
+    wait("white", || rig.mock(GPU).record().last.iter().all(|c| *c == Rgb::WHITE));
+    wait("black", || rig.mock(GPU).record().last.iter().all(|c| *c == Rgb::BLACK));
+    wait("the effect", || rig.mock(GPU).record().last == normal);
+}
+
+#[test]
+fn deleting_the_selected_effect_falls_back() {
+    let rig = Rig::new("delete");
+    let source = include_str!("../../../spec/rexf/examples/keyframes.rexf");
+    let imported = rig.engine.handle(Request::ImportEffect { source: source.into(), select: true });
+    let Response::Imported { effect, .. } = imported else { panic!("{imported:?}") };
+    assert_eq!(rig.status().lighting.effect, effect);
+    rig.ok(Request::DeleteEffect { effect });
+    assert_eq!(rig.status().lighting.effect, "org.conjurergb.neon-shift");
+}

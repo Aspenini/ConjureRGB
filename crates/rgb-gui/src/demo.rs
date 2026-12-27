@@ -1,0 +1,88 @@
+//! Made-up states for snapshots and tests. Compiled for tests and the `scenes` feature only.
+
+use crate::state::{ColorTarget, Engine, Page, State};
+use rgb_core::Backend;
+use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
+use rgb_core::ipc::{DeviceState, DeviceStatus, EffectEntry};
+use rgb_devices::mock::MockBackend;
+use rgb_effects::Library;
+
+type Scene = (&'static str, fn(&mut State));
+
+#[cfg_attr(not(feature = "scenes"), allow(dead_code))]
+pub const SCENES: &[Scene] = &[
+    ("lighting", |s| fill(s, Page::Lighting)),
+    ("palette", |s| {
+        fill(s, Page::Lighting);
+        s.edit_color(ColorTarget::Parameter("colors".into(), 1));
+    }),
+    ("wave", |s| {
+        s.status.lighting.effect = "org.conjurergb.wave".into();
+        fill(s, Page::Lighting);
+    }),
+    ("devices", |s| fill(s, Page::Devices)),
+    ("board", |s| {
+        fill(s, Page::Devices);
+        s.select("mock:motherboard");
+        s.preview.draw_at(1.2);
+    }),
+    ("unsupported", |s| {
+        fill(s, Page::Devices);
+        s.select("mock:keyboard");
+    }),
+    ("confirm", |s| {
+        fill(s, Page::Devices);
+        s.toggle_device("mock:motherboard");
+    }),
+    ("settings", |s| fill(s, Page::Settings)),
+    ("lost", |s| {
+        fill(s, Page::Devices);
+        s.status.devices.clear();
+        s.status.conflicts.clear();
+        s.engine = Engine::Lost("The engine stopped.".into());
+    }),
+];
+
+/// A connected engine with the simulated devices.
+pub fn fill(s: &mut State, page: Page) {
+    s.engine = Engine::Connected;
+    s.status.scanning = false;
+    s.status.conflicts = vec!["SignalRGB".into(), "Windows Dynamic Lighting".into()];
+    s.status.settings.appearance = Appearance::System;
+    let devices = MockBackend::demo().detect().expect("simulated devices");
+    s.status.devices = devices
+        .into_iter()
+        .map(|d| {
+            let on = d.info.id == "mock:gpu" || d.info.id == "mock:mouse";
+            DeviceStatus {
+                state: match (d.info.is_supported(), on) {
+                    (false, _) => DeviceState::Unsupported,
+                    (_, true) => DeviceState::Active,
+                    _ => DeviceState::Off,
+                },
+                prefs: DevicePrefs {
+                    enabled: on,
+                    zones: [(
+                        "fans".to_string(),
+                        ZonePrefs { reversed: true, ..Default::default() },
+                    )]
+                    .into(),
+                    ..Default::default()
+                },
+                writes: if on { 1284 } else { 0 },
+                info: d.info,
+            }
+        })
+        .collect();
+    let (library, _) = Library::load(std::path::Path::new("does-not-exist"));
+    s.effects = library
+        .effects()
+        .iter()
+        .map(|e| EffectEntry { id: e.id.clone(), built_in: true, document: e.document.clone() })
+        .collect();
+    s.draw_swatches();
+    s.load_preview();
+    s.go(page);
+    s.preview.set_size(1032.0, 212.0);
+    s.preview.draw_at(1.2);
+}

@@ -1,0 +1,150 @@
+//! Simulated devices: everything but the hardware, for tests and for working on the interface.
+
+use rgb_core::*;
+use std::sync::{Arc, Mutex};
+
+/// What a simulated device has been told to do.
+#[derive(Debug, Default, Clone, PartialEq)]
+pub struct Record {
+    pub opened: u32,
+    pub frames: u64,
+    pub last: Vec<Rgb>,
+    pub finished: Vec<ExitAction>,
+}
+
+#[derive(Clone)]
+pub struct MockDevice {
+    pub info: DeviceInfo,
+    pub record: Arc<Mutex<Record>>,
+    /// Makes every operation fail as if the cable had been pulled.
+    pub broken: Arc<Mutex<bool>>,
+}
+
+impl MockDevice {
+    pub fn new(info: DeviceInfo) -> Self {
+        MockDevice { info, record: Arc::default(), broken: Arc::default() }
+    }
+
+    pub fn record(&self) -> Record {
+        self.record.lock().unwrap().clone()
+    }
+
+    fn check(&self) -> Result<(), DeviceError> {
+        if *self.broken.lock().unwrap() { Err(DeviceError::Gone) } else { Ok(()) }
+    }
+}
+
+impl Open for MockDevice {
+    fn open(&self) -> Result<Opened, DeviceError> {
+        self.check()?;
+        self.record.lock().unwrap().opened += 1;
+        Ok(Opened { control: Box::new(self.clone()), zones: None })
+    }
+}
+
+impl Control for MockDevice {
+    fn apply(&mut self, colors: &[Rgb], zones: &[usize]) -> Result<(), DeviceError> {
+        self.check()?;
+        assert_eq!(colors.len(), zones.iter().sum::<usize>());
+        let mut record = self.record.lock().unwrap();
+        record.frames += 1;
+        record.last.clear();
+        record.last.extend_from_slice(colors);
+        Ok(())
+    }
+
+    fn finish(&mut self, action: ExitAction) -> Result<(), DeviceError> {
+        self.check()?;
+        self.record.lock().unwrap().finished.push(action);
+        Ok(())
+    }
+}
+
+/// A backend whose devices can be plugged in and pulled out by a test.
+#[derive(Clone, Default)]
+pub struct MockBackend {
+    pub devices: Arc<Mutex<Vec<MockDevice>>>,
+}
+
+impl MockBackend {
+    /// One device of each common kind.
+    pub fn demo() -> Self {
+        const COMMON: &[ExitKind] = &[ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor];
+        let device = |id: &str, name: &str, category, zones, support, exits: &[ExitKind]| {
+            MockDevice::new(DeviceInfo {
+                id: format!("mock:{id}"),
+                name: name.into(),
+                manufacturer: "Simulated".into(),
+                category,
+                connection: Connection::Virtual,
+                support,
+                hardware_id: "No hardware".into(),
+                driver: "mock".into(),
+                zones,
+                exit_actions: exits.into(),
+                max_fps: 60.0,
+                icon: None,
+            })
+        };
+        let mut header = Zone::strip("argb-1", "Header 1", 30, 0.5);
+        header.resizable_to = Some(120);
+        let devices = vec![
+            device(
+                "gpu",
+                "Triple-Fan Graphics Card",
+                Category::GraphicsCard,
+                vec![
+                    Zone::strip("logo", "Logo", 3, 0.1),
+                    Zone::strip("fans", "Fan strips", 12, 0.7),
+                ],
+                Support::Verified,
+                COMMON,
+            ),
+            device(
+                "motherboard",
+                "ATX Motherboard",
+                Category::Motherboard,
+                vec![Zone::strip("shroud", "I/O shroud", 5, 0.2), header],
+                Support::Experimental { note: "A stand-in for a driver nobody has tested.".into() },
+                COMMON,
+            ),
+            device(
+                "mouse",
+                "Two-Zone Mouse",
+                Category::Mouse,
+                vec![
+                    Zone::new("primary", "Primary", vec![[0.2, 0.4]]),
+                    Zone::new("logo", "Logo", vec![[0.5, 0.9]]),
+                ],
+                Support::Verified,
+                &[ExitKind::Release, ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor],
+            ),
+            device(
+                "keyboard",
+                "Mystery Keyboard",
+                Category::Keyboard,
+                Vec::new(),
+                Support::Unsupported { reason: "A stand-in for hardware without a driver.".into() },
+                &[],
+            ),
+        ];
+        MockBackend { devices: Arc::new(Mutex::new(devices)) }
+    }
+}
+
+impl Backend for MockBackend {
+    fn name(&self) -> &'static str {
+        "mock"
+    }
+
+    fn detect(&self) -> Result<Vec<Detected>, String> {
+        let devices = self.devices.lock().unwrap();
+        Ok(devices
+            .iter()
+            .map(|d| Detected {
+                info: d.info.clone(),
+                open: d.info.is_supported().then(|| Box::new(d.clone()) as Box<dyn Open>),
+            })
+            .collect())
+    }
+}

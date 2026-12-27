@@ -1,0 +1,816 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:rexf:schema:1.0",
+  "title": "RGB Effect Exchange Format 1.x",
+  "description": "Structural checks only; SPECIFICATION.md is normative.",
+  "type": "object",
+  "required": [
+    "rexf",
+    "metadata",
+    "duration",
+    "layers"
+  ],
+  "properties": {
+    "rexf": {
+      "type": "string",
+      "pattern": "^1\\.(0|[1-9][0-9]*)$"
+    },
+    "metadata": {
+      "$ref": "#/$defs/metadata"
+    },
+    "colorSpace": {
+      "const": "srgb"
+    },
+    "duration": {
+      "type": "number",
+      "exclusiveMinimum": 0,
+      "maximum": 86400
+    },
+    "loop": {
+      "type": "object",
+      "properties": {
+        "mode": {
+          "enum": [
+            "repeat",
+            "ping-pong",
+            "once"
+          ]
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
+    "parameters": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/parameter"
+      }
+    },
+    "palettes": {
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/palette"
+      }
+    },
+    "background": {
+      "$ref": "#/$defs/colorSource"
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/layer"
+      }
+    },
+    "extensionsUsed": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "extensionsRequired": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "extensions": {
+      "type": "object"
+    }
+  },
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,63}$"
+    },
+    "color": {
+      "type": "string",
+      "pattern": "^#([0-9A-Fa-f]{6}|[0-9A-Fa-f]{8})$"
+    },
+    "interpolation": {
+      "enum": [
+        "srgb",
+        "linear-srgb",
+        "oklab"
+      ]
+    },
+    "easing": {
+      "oneOf": [
+        {
+          "enum": [
+            "linear",
+            "hold",
+            "ease-in",
+            "ease-out",
+            "ease-in-out",
+            "sine"
+          ]
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "rate"
+          ],
+          "properties": {
+            "type": {
+              "const": "exponential"
+            },
+            "rate": {
+              "type": "number",
+              "minimum": -100,
+              "maximum": 100,
+              "not": {
+                "const": 0
+              }
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "count"
+          ],
+          "properties": {
+            "type": {
+              "const": "steps"
+            },
+            "count": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "type",
+            "points"
+          ],
+          "properties": {
+            "type": {
+              "const": "cubic-bezier"
+            },
+            "points": {
+              "type": "array",
+              "minItems": 4,
+              "maxItems": 4,
+              "items": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1
+              }
+            }
+          }
+        }
+      ]
+    },
+    "metadata": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "license": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "stop": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/color"
+        },
+        {
+          "type": "object",
+          "required": [
+            "color",
+            "at"
+          ],
+          "properties": {
+            "color": {
+              "$ref": "#/$defs/color"
+            },
+            "at": {
+              "type": "number",
+              "minimum": 0,
+              "maximum": 1
+            }
+          }
+        }
+      ]
+    },
+    "stops": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/stop"
+      }
+    },
+    "palette": {
+      "type": "object",
+      "required": [
+        "stops"
+      ],
+      "properties": {
+        "stops": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/stops"
+            },
+            {
+              "type": "object",
+              "required": [
+                "param"
+              ],
+              "properties": {
+                "param": {
+                  "$ref": "#/$defs/identifier"
+                }
+              }
+            }
+          ]
+        },
+        "interpolation": {
+          "$ref": "#/$defs/interpolation"
+        },
+        "easing": {
+          "$ref": "#/$defs/easing"
+        },
+        "wrap": {
+          "enum": [
+            "repeat",
+            "mirror",
+            "clamp"
+          ]
+        }
+      }
+    },
+    "constantNumber": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        {
+          "type": "object",
+          "required": [
+            "param"
+          ],
+          "properties": {
+            "param": {
+              "$ref": "#/$defs/identifier"
+            },
+            "scale": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            },
+            "offset": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            }
+          }
+        }
+      ]
+    },
+    "numberSource": {
+      "oneOf": [
+        {
+          "type": "number",
+          "minimum": -1000000,
+          "maximum": 1000000
+        },
+        {
+          "type": "object",
+          "required": [
+            "param"
+          ],
+          "properties": {
+            "param": {
+              "$ref": "#/$defs/identifier"
+            },
+            "scale": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            },
+            "offset": {
+              "type": "number",
+              "minimum": -1000000,
+              "maximum": 1000000
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "keyframes"
+          ],
+          "properties": {
+            "keyframes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "value"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "value": {
+                    "$ref": "#/$defs/constantNumber"
+                  },
+                  "easing": {
+                    "$ref": "#/$defs/easing"
+                  }
+                }
+              }
+            },
+            "repeat": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "interpolation": {
+              "$ref": "#/$defs/interpolation"
+            }
+          }
+        }
+      ]
+    },
+    "constantColor": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/color"
+        },
+        {
+          "type": "object",
+          "required": [
+            "param"
+          ],
+          "properties": {
+            "param": {
+              "$ref": "#/$defs/identifier"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "palette",
+            "at"
+          ],
+          "properties": {
+            "palette": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/palette"
+                }
+              ]
+            },
+            "at": {
+              "$ref": "#/$defs/constantNumber"
+            }
+          }
+        }
+      ]
+    },
+    "colorSource": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/color"
+        },
+        {
+          "type": "object",
+          "required": [
+            "param"
+          ],
+          "properties": {
+            "param": {
+              "$ref": "#/$defs/identifier"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "palette",
+            "at"
+          ],
+          "properties": {
+            "palette": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "$ref": "#/$defs/palette"
+                }
+              ]
+            },
+            "at": {
+              "$ref": "#/$defs/numberSource"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "required": [
+            "keyframes"
+          ],
+          "properties": {
+            "keyframes": {
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 256,
+              "items": {
+                "type": "object",
+                "required": [
+                  "at",
+                  "value"
+                ],
+                "properties": {
+                  "at": {
+                    "type": "number",
+                    "minimum": 0,
+                    "maximum": 1
+                  },
+                  "value": {
+                    "$ref": "#/$defs/constantColor"
+                  },
+                  "easing": {
+                    "$ref": "#/$defs/easing"
+                  }
+                }
+              }
+            },
+            "repeat": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 1000
+            },
+            "interpolation": {
+              "$ref": "#/$defs/interpolation"
+            }
+          }
+        }
+      ]
+    },
+    "parameter": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "default"
+      ],
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "type": {
+          "enum": [
+            "number",
+            "boolean",
+            "choice",
+            "color",
+            "palette"
+          ]
+        },
+        "label": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "number"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "min",
+              "max"
+            ],
+            "properties": {
+              "min": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "max": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "default": {
+                "type": "number",
+                "minimum": -1000000,
+                "maximum": 1000000
+              },
+              "step": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "unit": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "boolean"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "type": "boolean"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "choice"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "options"
+            ],
+            "properties": {
+              "default": {
+                "type": "string"
+              },
+              "options": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 32,
+                "items": {
+                  "type": "object",
+                  "required": [
+                    "id",
+                    "value"
+                  ],
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "label": {
+                      "type": "string"
+                    },
+                    "value": {
+                      "type": "number",
+                      "minimum": -1000000,
+                      "maximum": 1000000
+                    }
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "color"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "$ref": "#/$defs/color"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "palette"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "default": {
+                "$ref": "#/$defs/stops"
+              },
+              "minStops": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              },
+              "maxStops": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 64
+              }
+            }
+          }
+        }
+      ]
+    },
+    "layer": {
+      "type": "object",
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "solid",
+            "gradient"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "opacity": {
+          "$ref": "#/$defs/numberSource"
+        },
+        "blend": {
+          "enum": [
+            "normal",
+            "add",
+            "multiply",
+            "screen"
+          ]
+        },
+        "visible": {
+          "oneOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "$ref": "#/$defs/constantNumber"
+            }
+          ]
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "solid"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "color"
+            ],
+            "properties": {
+              "color": {
+                "$ref": "#/$defs/colorSource"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "gradient"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "required": [
+              "palette"
+            ],
+            "properties": {
+              "palette": {
+                "oneOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "$ref": "#/$defs/palette"
+                  }
+                ]
+              },
+              "shape": {
+                "enum": [
+                  "linear",
+                  "radial",
+                  "angular"
+                ]
+              },
+              "angle": {
+                "$ref": "#/$defs/numberSource"
+              },
+              "frequency": {
+                "$ref": "#/$defs/numberSource"
+              },
+              "phase": {
+                "$ref": "#/$defs/numberSource"
+              },
+              "center": {
+                "type": "array",
+                "minItems": 2,
+                "maxItems": 2,
+                "items": {
+                  "$ref": "#/$defs/numberSource"
+                }
+              }
+            }
+          }
+        }
+      ]
+    }
+  }
+}

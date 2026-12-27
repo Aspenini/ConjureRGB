@@ -1,0 +1,628 @@
+//! What the window shows, and what its controls do.
+//!
+//! A control changes the local copy at once and sends the engine a request. Answers that were on
+//! their way before the request was carried out are ignored, so nothing jumps back.
+
+use crate::link::{Link, Message, News};
+use crate::preview::{Preview, swatch};
+use rexf::Value;
+use rgb_core::config::{DevicePrefs, Settings};
+use rgb_core::ipc::*;
+use rgb_core::*;
+use rune::{ColorScheme, Pixels, TextEdit, Tx, tok::motion};
+use rune_kit::Hsv;
+use std::collections::BTreeMap;
+use std::time::{Duration, Instant};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Page {
+    #[default]
+    Lighting,
+    Devices,
+    Settings,
+}
+
+/// The colour being edited.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColorTarget {
+    /// One stop of a parameter; a single colour is a palette of one.
+    Parameter(String, usize),
+    Lifecycle(Moment, Option<String>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Moment {
+    Exit,
+    Shutdown,
+    Sleep,
+}
+
+pub struct ColorEdit {
+    pub target: ColorTarget,
+    pub hsv: Hsv,
+    pub hex: TextEdit,
+}
+
+pub enum Engine {
+    Connecting,
+    Connected,
+    Lost(String),
+}
+
+pub struct Notice {
+    pub text: String,
+    pub bad: bool,
+    until: Instant,
+}
+
+pub struct State {
+    pub page: Page,
+    pub status: Status,
+    pub effects: Vec<EffectEntry>,
+    pub engine: Engine,
+    pub selected: Option<String>,
+    /// Key of the open menu.
+    pub open: Option<String>,
+    pub color: Option<ColorEdit>,
+    /// Device waiting for the user to accept an experimental driver.
+    pub confirm: Option<String>,
+    pub deleting: Option<String>,
+    pub notice: Option<Notice>,
+    pub dropping: bool,
+    pub preview: Preview,
+    pub link: Option<Link>,
+    /// A still picture of each effect, by id.
+    pub swatches: BTreeMap<String, Pixels>,
+    sent: u64,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State {
+            page: Page::Lighting,
+            status: Status {
+                protocol: PROTOCOL,
+                version: env!("CARGO_PKG_VERSION").into(),
+                revision: 0,
+                effects_revision: 0,
+                lighting: Default::default(),
+                time: 0.0,
+                settings: Settings::default(),
+                devices: Vec::new(),
+                conflicts: Vec::new(),
+                scanning: true,
+                notice: None,
+            },
+            effects: Vec::new(),
+            engine: Engine::Connecting,
+            selected: None,
+            open: None,
+            color: None,
+            confirm: None,
+            deleting: None,
+            notice: None,
+            dropping: false,
+            preview: Preview::new(),
+            link: None,
+            swatches: BTreeMap::new(),
+            sent: 0,
+        }
+    }
+}
+
+impl State {
+    fn send(&mut self, request: Request) {
+        self.sent += 1;
+        if let Some(link) = &self.link {
+            link.send(Message::Send(self.sent, request));
+        }
+    }
+
+    /// Takes in news from the engine. Returns whether anything visible changed.
+    pub fn hear(&mut self, news: News, tx: &mut Tx) -> bool {
+        match news {
+            News::Status { status, seen } => {
+                if seen < self.sent {
+                    return false;
+                }
+                let connected = matches!(self.engine, Engine::Connected);
+                if status.protocol != PROTOCOL {
+                    self.engine = Engine::Lost(
+                        "The running engine is a different version. Quit it first.".into(),
+                    );
+                    return true;
+                }
+                self.engine = Engine::Connected;
+                let same = connected
+                    && status.revision == self.status.revision
+                    && status.effects_revision == self.status.effects_revision;
+                let rate = if status.lighting.paused { 0.0 } else { status.lighting.speed };
+                self.preview.sync(status.time, rate);
+                if same {
+                    // Only the clock and the write counters moved.
+                    self.status = *status;
+                    return false;
+                }
+                let before = std::mem::replace(&mut self.status, *status);
+                if before.settings.appearance != self.status.settings.appearance || !connected {
+                    apply_appearance(self.status.settings.appearance, tx);
+                }
+                if before.lighting != self.status.lighting || !connected {
+                    self.load_preview();
+                }
+                self.keep_selection();
+                self.show_device();
+            }
+            News::Effects(effects) => {
+                self.effects = effects;
+                self.draw_swatches();
+                self.load_preview();
+            }
+            News::Imported { warnings } => {
+                let text = match warnings.first() {
+                    None => "Effect imported".to_string(),
+                    Some(w) => format!("Effect imported. {w}"),
+                };
+                self.say(text, false, tx);
+            }
+            News::Report(report) => {
+                tx.copy(report);
+                self.say("Report copied to the clipboard", false, tx);
+            }
+            News::Problem(message) => {
+                let mut text = message;
+                if let Some(first) = text.get_mut(0..1) {
+                    first.make_ascii_uppercase();
+                }
+                self.say(text, true, tx);
+            }
+            News::Lost(why) => {
+                self.engine = Engine::Lost(why);
+                self.status.devices.clear();
+            }
+        }
+        true
+    }
+
+    pub fn say(&mut self, text: impl Into<String>, bad: bool, tx: &mut Tx) {
+        const SHOWN: Duration = Duration::from_secs(6);
+        self.notice = Some(Notice { text: text.into(), bad, until: Instant::now() + SHOWN });
+        tx.wake_after(SHOWN);
+    }
+
+    /// Runs with every frame. Returns whether the view has to be rebuilt.
+    pub fn tick(&mut self, tx: &mut Tx) -> bool {
+        self.preview.set_window_shown(tx.window_visible());
+        self.notice.take_if(|n| n.until <= Instant::now()).is_some()
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.engine, Engine::Connected)
+    }
+
+    pub fn start_engine(&mut self) {
+        self.engine = Engine::Connecting;
+        if let Some(link) = &self.link {
+            link.send(Message::Start);
+        }
+    }
+
+    pub fn go(&mut self, page: Page) {
+        self.page = page;
+        self.open = None;
+        self.color = None;
+        self.keep_selection();
+        self.preview.show_stage(page == Page::Lighting);
+        self.show_device();
+    }
+
+    // Lighting
+
+    pub fn effect(&self, id: &str) -> Option<&EffectEntry> {
+        self.effects.iter().find(|e| e.id == id)
+    }
+
+    pub fn current(&self) -> Option<&EffectEntry> {
+        self.effect(&self.status.lighting.effect)
+    }
+
+    /// Redraws the preview from the current effect and its values.
+    pub fn load_preview(&self) {
+        let lighting = &self.status.lighting;
+        if let Some(effect) = self.current() {
+            let none = rexf::Values::new();
+            let values = lighting.parameters.get(&effect.id).unwrap_or(&none);
+            self.preview.set_effect(&effect.document, values, lighting.reverse);
+        }
+        self.preview.set_brightness(lighting.brightness);
+    }
+
+    pub fn draw_swatches(&mut self) {
+        let (none, chosen) = (rexf::Values::new(), &self.status.lighting.parameters);
+        let draw = |e: &EffectEntry| {
+            (e.id.clone(), swatch(&e.document, chosen.get(&e.id).unwrap_or(&none)))
+        };
+        self.swatches = self.effects.iter().map(draw).collect();
+    }
+
+    pub fn change(&mut self, change: LightingChange) {
+        let lighting = &mut self.status.lighting;
+        let restart = change.effect.as_ref().is_some_and(|e| *e != lighting.effect);
+        if let Some(effect) = &change.effect {
+            lighting.effect.clone_from(effect);
+            self.color = None;
+            self.open = None;
+        }
+        lighting.speed = change.speed.unwrap_or(lighting.speed);
+        lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
+        lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
+        lighting.paused = change.paused.unwrap_or(lighting.paused);
+        self.load_preview();
+        if restart {
+            self.preview.restart();
+        }
+        self.send(Request::SetLighting { change });
+    }
+
+    pub fn value(&self, parameter: &rexf::Parameter) -> Value {
+        let lighting = &self.status.lighting;
+        let set = lighting.parameters.get(&lighting.effect).and_then(|v| v.get(&parameter.id));
+        set.cloned().unwrap_or_else(|| parameter.default_value())
+    }
+
+    /// Whether any parameter of the current effect differs from its default.
+    pub fn is_customized(&self) -> bool {
+        let lighting = &self.status.lighting;
+        lighting.parameters.get(&lighting.effect).is_some_and(|v| !v.is_empty())
+    }
+
+    pub fn set_parameter(&mut self, parameter: &str, value: Option<Value>) {
+        let effect = self.status.lighting.effect.clone();
+        let default = self.current().and_then(|e| {
+            e.document.parameters.iter().find(|p| p.id == parameter).map(|p| p.default_value())
+        });
+        let stored = self.status.lighting.parameters.entry(effect.clone()).or_default();
+        match value.clone().filter(|v| Some(v) != default.as_ref()) {
+            Some(value) => stored.insert(parameter.into(), value),
+            None => stored.remove(parameter),
+        };
+        let stored = stored.clone();
+        if let Some(e) = self.effect(&effect) {
+            let picture = swatch(&e.document, &stored);
+            self.swatches.insert(effect.clone(), picture);
+        }
+        self.load_preview();
+        self.send(Request::SetParameter { effect, parameter: parameter.into(), value });
+    }
+
+    pub fn reset_parameters(&mut self) {
+        self.color = None;
+        let set = self.status.lighting.parameters.get(&self.status.lighting.effect);
+        let ids: Vec<String> = set.map(|v| v.keys().cloned().collect()).unwrap_or_default();
+        ids.iter().for_each(|id| self.set_parameter(id, None));
+    }
+
+    /// The stops of a palette or colour parameter.
+    pub fn stops(&self, id: &str) -> Vec<rexf::Stop> {
+        let parameter =
+            self.current().and_then(|e| e.document.parameters.iter().find(|p| p.id == id));
+        match parameter.map(|p| self.value(p)) {
+            Some(Value::Stops(stops)) => stops,
+            Some(Value::Text(color)) => {
+                color.parse().map(|c: rexf::Color| vec![c.into()]).unwrap_or_default()
+            }
+            _ => Vec::new(),
+        }
+    }
+
+    pub fn set_stops(&mut self, id: &str, stops: Vec<rexf::Stop>) {
+        let single = self.current().is_some_and(|e| {
+            e.document
+                .parameters
+                .iter()
+                .any(|p| p.id == id && matches!(p.kind, rexf::ParameterKind::Color { .. }))
+        });
+        let value = match (single, stops.first()) {
+            (true, Some(stop)) => Value::Text(stop.color.to_string()),
+            _ => Value::Stops(stops),
+        };
+        self.set_parameter(id, Some(value));
+    }
+
+    /// Adds a stop after `index`, or removes the one there. Pinned positions no longer fit
+    /// either way, so the stops are spread evenly again.
+    pub fn insert_stop(&mut self, id: &str, index: usize) {
+        let mut stops = self.stops(id);
+        let Some(stop) = stops.get(index).copied() else { return };
+        stops.insert(index + 1, stop);
+        stops.iter_mut().for_each(|s| s.at = None);
+        self.set_stops(id, stops);
+        self.edit_color(ColorTarget::Parameter(id.into(), index + 1));
+    }
+
+    pub fn remove_stop(&mut self, id: &str, index: usize) {
+        let mut stops = self.stops(id);
+        if index < stops.len() {
+            stops.remove(index);
+            stops.iter_mut().for_each(|s| s.at = None);
+            let next = index.min(stops.len().saturating_sub(1));
+            self.set_stops(id, stops);
+            self.edit_color(ColorTarget::Parameter(id.into(), next));
+        }
+    }
+
+    pub fn move_stop(&mut self, id: &str, from: usize, to: usize) {
+        let mut stops = self.stops(id);
+        if from < stops.len() && to < stops.len() {
+            // Positions stay where they are; the colours trade places.
+            let (a, b) = (stops[from].color, stops[to].color);
+            (stops[from].color, stops[to].color) = (b, a);
+            self.set_stops(id, stops);
+            self.edit_color(ColorTarget::Parameter(id.into(), to));
+        }
+    }
+
+    // Colours
+
+    fn target_color(&self, target: &ColorTarget) -> Option<Rgb> {
+        match target {
+            ColorTarget::Parameter(id, index) => {
+                self.stops(id).get(*index).map(|s| s.color.to_rgb8().into())
+            }
+            ColorTarget::Lifecycle(moment, device) => {
+                match self.action(*moment, device.as_deref()) {
+                    Some(ExitAction::StaticColor { color }) => Some(color),
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    pub fn edit_color(&mut self, target: ColorTarget) {
+        self.color = self.target_color(&target).map(|c| ColorEdit {
+            target,
+            hsv: Hsv::from_color(rune::Color::srgb_u8(c.r, c.g, c.b)),
+            hex: TextEdit::new(c.to_string().as_str()),
+        });
+    }
+
+    pub fn toggle_color(&mut self, target: ColorTarget) {
+        if self.color.as_ref().is_some_and(|c| c.target == target) {
+            self.color = None;
+        } else {
+            self.edit_color(target);
+        }
+    }
+
+    pub fn pick(&mut self, hsv: Hsv) {
+        let Some(edit) = &mut self.color else { return };
+        edit.hsv = hsv;
+        let target = edit.target.clone();
+        let Ok(color) = hsv.to_color().hex().parse::<Rgb>() else { return };
+        match target {
+            ColorTarget::Parameter(id, index) => {
+                let mut stops = self.stops(&id);
+                if let Some(stop) = stops.get_mut(index) {
+                    stop.color = rexf::Color::from_rgb8([color.r, color.g, color.b]);
+                    self.set_stops(&id, stops);
+                }
+            }
+            ColorTarget::Lifecycle(moment, device) => {
+                self.set_action(moment, device.as_deref(), Some(ExitAction::StaticColor { color }));
+            }
+        }
+    }
+
+    // Effects as files
+
+    pub fn import(&mut self, path: &std::path::Path, tx: &mut Tx) {
+        // Larger files are refused before they are read into memory.
+        let size = std::fs::metadata(path).map(|m| m.len());
+        let source = match size {
+            Ok(n) if n > rexf::MAX_BYTES as u64 => {
+                Err("the file is too large for an effect".into())
+            }
+            Ok(_) => std::fs::read_to_string(path).map_err(|e| e.to_string()),
+            Err(e) => Err(e.to_string()),
+        };
+        // Checking here gives the full list of problems before anything is sent.
+        match source.and_then(|s| match rexf::Document::from_json(&s) {
+            Ok(_) => Ok(s),
+            Err(e) => Err(e.to_string()),
+        }) {
+            Ok(source) => self.send(Request::ImportEffect { source, select: true }),
+            Err(e) => self.say(format!("This file cannot be imported: {e}"), true, tx),
+        }
+    }
+
+    /// The current effect with the values picked for it as its new defaults.
+    pub fn export(&self) -> Option<(String, String)> {
+        let effect = self.current()?;
+        let mut document = effect.document.clone();
+        let values: Vec<Value> = document.parameters.iter().map(|p| self.value(p)).collect();
+        for (parameter, value) in document.parameters.iter_mut().zip(values) {
+            use rexf::ParameterKind as Kind;
+            match (&mut parameter.kind, value) {
+                (Kind::Number { default, .. }, Value::Number(v)) => *default = v,
+                (Kind::Boolean { default }, Value::Boolean(v)) => *default = v,
+                (Kind::Choice { default, .. }, Value::Text(v)) => *default = v,
+                (Kind::Color { default }, Value::Text(v)) => {
+                    *default = v.parse().unwrap_or(*default);
+                }
+                (Kind::Palette { default, .. }, Value::Stops(v)) => *default = v,
+                _ => {}
+            }
+        }
+        if document != effect.document {
+            // It is no longer the effect that id names.
+            document.metadata.id = None;
+        }
+        Some((document.metadata.name.clone(), document.to_json()))
+    }
+
+    pub fn delete_effect(&mut self, id: &str) {
+        self.deleting = None;
+        self.send(Request::DeleteEffect { effect: id.into() });
+    }
+
+    // Devices
+
+    pub fn device(&self, id: &str) -> Option<&DeviceStatus> {
+        self.status.devices.iter().find(|d| d.info.id == id)
+    }
+
+    fn device_mut(&mut self, id: &str) -> Option<&mut DeviceStatus> {
+        self.status.devices.iter_mut().find(|d| d.info.id == id)
+    }
+
+    fn keep_selection(&mut self) {
+        if self.selected.as_ref().is_none_or(|id| self.device(id).is_none()) {
+            self.selected = self.sorted_devices().first().map(|d| d.info.id.clone());
+        }
+    }
+
+    /// Usable devices first, then by kind and name.
+    pub fn sorted_devices(&self) -> Vec<&DeviceStatus> {
+        let mut devices: Vec<_> = self.status.devices.iter().collect();
+        devices.sort_by_key(|d| {
+            (!d.info.is_supported(), d.info.category as u8, d.info.name.to_lowercase())
+        });
+        devices
+    }
+
+    pub fn select(&mut self, id: &str) {
+        self.selected = Some(id.into());
+        self.open = None;
+        self.color = None;
+        self.show_device();
+    }
+
+    pub fn show_device(&self) {
+        let device = self.selected.as_ref().and_then(|id| self.device(id));
+        let device = device.filter(|d| self.page == Page::Devices && !d.info.zones.is_empty());
+        let (w, h) = crate::views::devices::PICTURE;
+        self.preview.set_device(device.map(|d| (d.info.zones.as_slice(), &d.prefs, w, h)));
+    }
+
+    /// Turns a device on or off, asking first when its driver is experimental.
+    pub fn toggle_device(&mut self, id: &str) {
+        let Some(device) = self.device_mut(id) else { return };
+        let enabled = !device.prefs.enabled;
+        let experimental = matches!(device.info.support, Support::Experimental { .. });
+        if enabled && experimental && !device.prefs.accepted_experimental {
+            self.confirm = Some(id.into());
+        } else {
+            self.set_enabled(id, enabled);
+        }
+    }
+
+    pub fn accept_experimental(&mut self) {
+        if let Some(id) = self.confirm.take() {
+            if let Some(device) = self.device_mut(&id) {
+                device.prefs.accepted_experimental = true;
+            }
+            self.set_enabled(&id, true);
+        }
+    }
+
+    fn set_enabled(&mut self, id: &str, enabled: bool) {
+        if let Some(device) = self.device_mut(id) {
+            device.prefs.enabled = enabled;
+            device.state = if enabled { DeviceState::Starting } else { DeviceState::Off };
+            let accept_experimental = device.prefs.accepted_experimental;
+            let device = id.into();
+            self.send(Request::SetDeviceEnabled { device, enabled, accept_experimental });
+        }
+    }
+
+    pub fn update_prefs(&mut self, id: &str, f: impl FnOnce(&mut DevicePrefs)) {
+        let Some(device) = self.device_mut(id) else { return };
+        f(&mut device.prefs);
+        let prefs = Box::new(device.prefs.clone());
+        self.show_device();
+        self.send(Request::SetDevicePrefs { device: id.into(), prefs });
+    }
+
+    pub fn identify(&mut self, id: &str) {
+        self.send(Request::Identify { device: id.into() });
+    }
+
+    pub fn rescan(&mut self) {
+        self.status.scanning = true;
+        self.send(Request::Rescan);
+    }
+
+    // Settings
+
+    pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
+        f(&mut self.status.settings);
+        self.send(Request::SetSettings { settings: self.status.settings.clone() });
+    }
+
+    pub fn quit_engine(&mut self) {
+        self.send(Request::Quit);
+    }
+
+    pub fn copy_report(&mut self) {
+        self.send(Request::Diagnostics);
+    }
+
+    /// The action for a moment: a device's own, or the general one.
+    pub fn action(&self, moment: Moment, device: Option<&str>) -> Option<ExitAction> {
+        match device {
+            Some(id) => {
+                let prefs = &self.device(id)?.prefs;
+                match moment {
+                    Moment::Exit => prefs.exit,
+                    Moment::Shutdown => prefs.shutdown,
+                    Moment::Sleep => prefs.sleep,
+                }
+            }
+            None => {
+                let all = &self.status.settings.lifecycle;
+                Some(match moment {
+                    Moment::Exit => all.exit,
+                    Moment::Shutdown => all.shutdown,
+                    Moment::Sleep => all.sleep,
+                })
+            }
+        }
+    }
+
+    /// `None` returns a device to the general behaviour.
+    pub fn set_action(&mut self, moment: Moment, device: Option<&str>, action: Option<ExitAction>) {
+        match device {
+            Some(id) => self.update_prefs(id, |p| match moment {
+                Moment::Exit => p.exit = action,
+                Moment::Shutdown => p.shutdown = action,
+                Moment::Sleep => p.sleep = action,
+            }),
+            None => {
+                let Some(action) = action else { return };
+                self.update_settings(|s| match moment {
+                    Moment::Exit => s.lifecycle.exit = action,
+                    Moment::Shutdown => s.lifecycle.shutdown = action,
+                    Moment::Sleep => s.lifecycle.sleep = action,
+                });
+            }
+        }
+    }
+
+    /// The window is closing: deliver what is pending, and quit the engine if it is not meant to
+    /// run without a window.
+    pub fn close(&mut self) {
+        let quit = self.is_connected() && !self.status.settings.background;
+        if let Some(link) = self.link.take() {
+            link.finish(quit.then_some(Request::Quit));
+        }
+    }
+}
+
+pub fn apply_appearance(appearance: config::Appearance, tx: &mut Tx) {
+    tx.set_color_scheme(match appearance {
+        config::Appearance::System => ColorScheme::System,
+        config::Appearance::Light => ColorScheme::Light,
+        config::Appearance::Dark => ColorScheme::Dark,
+    });
+    tx.color_motion(motion::CALM);
+}

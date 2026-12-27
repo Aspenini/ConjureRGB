@@ -1,0 +1,13 @@
+[package]
+name = "rgb-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+rexf.workspace = true
+serde.workspace = true
+serde_json.workspace = true

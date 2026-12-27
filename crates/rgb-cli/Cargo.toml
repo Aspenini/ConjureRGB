@@ -1,0 +1,24 @@
+[package]
+name = "rgb-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[[bin]]
+name = "conjure"
+path = "src/main.rs"
+
+[dependencies]
+rexf.workspace = true
+rgb-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+rgb-platform-windows.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource = "0.1.34"

@@ -1,0 +1,90 @@
+# ConjureRGB
+
+RGB lighting control for Windows 11, written entirely in Rust. It works offline, has no account and
+sends nothing anywhere.
+
+Effects are plain `.rexf` files, an open format specified in [`spec/rexf`](spec/rexf/SPECIFICATION.md).
+
+## What it controls today
+
+| Hardware | Status |
+| --- | --- |
+| Logitech G502 HERO | Experimental |
+| MSI GeForce RTX 5070, 5070 Ti, 5080 and 5090 Gaming Trio | Experimental |
+| Other devices that follow the HID LampArray standard (Windows Dynamic Lighting) | Experimental |
+| ASUS Aura controller `0B05:1CD2` (ROG Strix B850 and similar boards) | Recognized, not supported |
+| Keyboards with the Sonix controller `0C45:652F` | Recognized, not supported |
+
+"Experimental" means the protocol is known but this program has not been confirmed on that
+hardware. Such a driver runs only after you confirm it. [`docs/hardware`](docs/hardware/README.md)
+gives the sources, limits and safety notes for each.
+
+## Using it
+
+Run `ConjureRGB.exe`. It starts the engine, `conjured.exe`, which does the lighting and puts an icon
+in the notification area. Keep the three programs in one folder.
+
+- Found devices stay untouched until you switch them on under **Devices**.
+- Close other lighting software first. Two programs driving one device make it flicker.
+- Closing the window leaves the lights running, unless you turn that off under **Settings**.
+- `conjure.exe` does the same from a terminal: `conjure devices`, `conjure enable 2`,
+  `conjure apply rainbow`, `conjure --help`.
+
+Settings are kept in `%APPDATA%\ConjureRGB\config.json`, imported effects in
+`%APPDATA%\ConjureRGB\effects`, and the log in `%LOCALAPPDATA%\ConjureRGB\engine.log`.
+
+What a device does when the engine quits, the PC shuts down or it sleeps is set per device, from
+what its driver can really do. If the engine crashes or is ended from Task Manager, the lights keep
+whatever they last showed.
+
+## What it costs
+
+Measured on 2026-12-27 on Windows 11 with the release build, three simulated devices and 30 updates a
+second. Real devices add the cost of their drivers.
+
+| | CPU, of one core | Private memory |
+| --- | --- | --- |
+| Engine, Neon Shift | 0.17 % | 1.5 MB |
+| Engine, static color | not measurable | 1.6 MB |
+| Window with live preview | 5.1 % | 132 MB |
+
+The engine never uses the graphics processor to draw. With the window closed, only the engine runs.
+
+## Building
+
+Rust is the only requirement; `rust-toolchain.toml` picks the version.
+
+```powershell
+cargo test --workspace
+cargo xtask package
+```
+
+The second command makes the finished programs in `target/dist/windows`.
+
+To work without hardware, start the engine with `conjured --simulate`. It offers made-up devices and
+looks for no real ones. Set `CONJURE_HOME` to a folder to keep that apart from your own settings.
+Build the window with `--features scenes` for snapshots: `ConjureRGB --snap out.png --scene devices`.
+
+## How it is put together
+
+| Crate | Role |
+| --- | --- |
+| `rexf` | The effect format: parsing, checking and sampling. Depends on nothing else here |
+| `rgb-core` | What a device and a driver are, settings, and messages between the programs |
+| `rgb-devices` | The registry of known hardware IDs, and simulated devices |
+| `rgb-effects` | Effect library, clock, and mapping colors onto LEDs |
+| `rgb-backends` | Drivers: protocols, and Windows access to HID and NVIDIA's I²C bus |
+| `rgb-platform-windows` | Named pipe, tray icon, power events, start at sign-in |
+| `rgb-daemon` | `conjured`, the engine |
+| `rgb-cli` | `conjure`, the command line |
+| `rgb-gui` | `ConjureRGB`, the window, made with [Rune](https://github.com/anomalyco/rune) |
+| `xtask` | Project tasks such as packaging; not shipped |
+
+To add a device that an existing driver can handle, add an entry to
+`crates/rgb-devices/src/registry.rs`. A new protocol is a module in `rgb-backends`. Neither touches
+the engine or the window.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The built-in effects are CC0. [`docs/references`](docs/references/README.md)
+lists what was consulted and under which licenses.

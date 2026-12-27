@@ -1,0 +1,14 @@
+//! The lighting engine's arithmetic: which effects exist, what time it is for them, and what
+//! colour each LED gets. It knows nothing about windows, threads or hardware.
+
+#![forbid(unsafe_code)]
+
+mod clock;
+mod library;
+mod player;
+mod render;
+
+pub use clock::Clock;
+pub use library::{Effect, Library};
+pub use player::Player;
+pub use render::{Correction, Layout};

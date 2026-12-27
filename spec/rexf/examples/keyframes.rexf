@@ -1,0 +1,26 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Keyframes",
+    "id": "org.rexf.examples.keyframes",
+    "description": "Colour keyframes with a different easing on each segment.",
+    "authors": [{ "name": "REXF contributors" }],
+    "license": "CC0-1.0"
+  },
+  "duration": 4,
+  "loop": { "mode": "ping-pong" },
+  "layers": [
+    {
+      "type": "solid",
+      "color": {
+        "interpolation": "linear-srgb",
+        "keyframes": [
+          { "at": 0, "value": "#000000", "easing": "ease-in-out" },
+          { "at": 0.25, "value": "#ff4000", "easing": "hold" },
+          { "at": 0.5, "value": "#00c0ff", "easing": { "type": "exponential", "rate": 3 } },
+          { "at": 1, "value": "#ffffff" }
+        ]
+      }
+    }
+  ]
+}

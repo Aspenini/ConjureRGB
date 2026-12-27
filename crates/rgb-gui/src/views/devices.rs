@@ -1,0 +1,438 @@
+use super::lighting::percent;
+use super::{ask, heading, lifecycle, muted, scroller, setting, slider, strong};
+use crate::icons;
+use crate::state::{Engine, State};
+use crate::theme::{PAGE, stage};
+use rgb_core::config::{ChannelOrder, GAMMA, ZonePrefs};
+use rgb_core::ipc::{DeviceState, DeviceStatus};
+use rgb_core::{Support, Zone};
+use rune::{Color, El, col, el, row, text};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
+
+const LIST: f32 = 332.0;
+/// Size of the drawing of a device's LEDs.
+pub const PICTURE: (f32, f32) = (520.0, 112.0);
+
+pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    confirm(s, k, layer);
+    let selected = s.selected.as_ref().and_then(|id| s.device(id));
+    let detail = match selected {
+        Some(d) => details(s, k, layer, d),
+        None => el(),
+    };
+    let lower = row()
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .gap(40.0)
+        .child(list(s, k))
+        .child(scroller("details", k, detail.pb(PAGE)).grow(1.0));
+    col()
+        .key("devices")
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .px(PAGE)
+        .pt(4.0)
+        .gap(20.0)
+        .children(conflicts(s, k))
+        .child(lower)
+}
+
+fn conflicts(s: &State, k: &Kit) -> Option<El> {
+    let names = &s.status.conflicts;
+    let (last, rest) = names.split_last()?;
+    let who =
+        if rest.is_empty() { last.clone() } else { format!("{} and {last}", rest.join(", ")) };
+    let is = if rest.is_empty() { "is" } else { "are" };
+    Some(
+        col()
+            .key("conflicts")
+            .role("note")
+            .w_full()
+            .px(16.0)
+            .py(12.0)
+            .gap(2.0)
+            .radius(10.0)
+            .fill(k.c.warning.bg)
+            .child(
+                text(format!("{who} {is} running"))
+                    .font(k.ty.ui_medium)
+                    .color(k.c.text_base)
+                    .wrap(),
+            )
+            .child(muted(
+                k,
+                "Two programs driving the same lights cause flicker. Stop the others, or turn \
+                 off their control of a device, before turning that device on here.",
+            )),
+    )
+}
+
+fn list(s: &State, k: &Kit) -> El {
+    let devices = s.sorted_devices();
+    let empty = devices.is_empty().then(|| {
+        muted(
+            k,
+            match &s.engine {
+                Engine::Lost(why) => why.clone(),
+                _ if s.status.scanning => "Looking for devices".into(),
+                _ => "No known lighting devices were found. Plug one in, or look again.".into(),
+            },
+        )
+    });
+    let rescan = Button::new(if s.status.scanning { "Looking" } else { "Look again" })
+        .variant(ButtonVariant::GhostMuted)
+        .disabled(s.status.scanning || !s.is_connected())
+        .on_press(|s: &mut State| s.rescan())
+        .build(k);
+    let content = col()
+        .w_full()
+        .gap(4.0)
+        .pb(PAGE)
+        .child(
+            row()
+                .w_full()
+                .h(28.0)
+                .pl(8.0)
+                .center_y()
+                .justify_between()
+                .child(heading(k, "Devices"))
+                .child(rescan),
+        )
+        .children(empty.map(|e| el().px(8.0).child(e.w(LIST - 16.0))))
+        .children(devices.into_iter().map(|d| device_row(s, k, d)));
+    scroller("device-list", k, content).w(LIST)
+}
+
+fn state_label(d: &DeviceStatus) -> String {
+    match &d.state {
+        DeviceState::Off => "Off".into(),
+        DeviceState::Starting => "Starting".into(),
+        DeviceState::Active => "On".into(),
+        DeviceState::Asleep => "Paused since sleep".into(),
+        DeviceState::Disconnected => "Disconnected".into(),
+        DeviceState::Unsupported => "Not supported".into(),
+        DeviceState::Failed { .. } => "Stopped by a problem".into(),
+    }
+}
+
+fn device_row(s: &State, k: &Kit, d: &DeviceStatus) -> El {
+    let (info, on) = (&d.info, s.selected.as_ref() == Some(&d.info.id));
+    let ink = if info.is_supported() { k.c.text_base } else { k.c.text_muted };
+    let (select, toggle) = (info.id.clone(), info.id.clone());
+    let switch = info.is_supported().then(|| {
+        Switch::new(d.prefs.enabled)
+            .key(format!("on-{}", info.id))
+            .label(format!("Control {}", info.name))
+            .hide_label()
+            .on_toggle(move |s: &mut State| {
+                s.select(&toggle);
+                s.toggle_device(&toggle);
+            })
+            .build(k)
+    });
+    row()
+        .key(info.id.clone())
+        .role("option")
+        .label(format!("{} {}, {}", info.manufacturer, info.name, state_label(d)))
+        .checked(on)
+        .focusable(true)
+        .w_full()
+        .h(60.0)
+        .px(12.0)
+        .gap(14.0)
+        .center_y()
+        .radius(12.0)
+        .fill(if on { k.c.text_base.alpha(0.09) } else { Color::TRANSPARENT })
+        .hover(k.c.hover)
+        .press(k.c.pressed)
+        .focus_ring(2.0, -2.0, k.c.border_focus)
+        .on_press(move |s: &mut State| s.select(&select))
+        .child(icons::device(info, 26.0, ink))
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(1.0)
+                .a11y_hidden()
+                .child(text(info.name.clone()).font(k.ty.ui_medium).color(ink).truncate())
+                .child(text(state_label(d)).font(k.ty.ui).color(k.c.text_muted).truncate()),
+        )
+        .children(switch)
+}
+
+fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
+    let info = &d.info;
+    let identify = (d.state == DeviceState::Active).then(|| {
+        let id = info.id.clone();
+        Button::new("Flash to identify").on_press(move |s: &mut State| s.identify(&id)).build(k)
+    });
+    let header = row()
+        .w_full()
+        .gap(16.0)
+        .center_y()
+        .child(
+            col()
+                .grow(1.0)
+                .shrink()
+                .gap(1.0)
+                .child(
+                    text(info.name.clone())
+                        .role("heading")
+                        .font(strong(k, 22.0))
+                        .color(k.c.text_base)
+                        .truncate(),
+                )
+                .child(
+                    text(format!("{} {}", info.manufacturer, info.category.label().to_lowercase()))
+                        .font(k.ty.ui)
+                        .color(k.c.text_muted),
+                ),
+        )
+        .children(identify);
+    let body = col().key(format!("details-{}", info.id)).w_full().max_w(620.0).pr(4.0).gap(28.0);
+    let body = body.child(header);
+    let body = match (&info.support, &d.state) {
+        (Support::Unsupported { reason }, _) => {
+            return body.child(muted(k, reason.clone())).child(facts(k, d));
+        }
+        (_, DeviceState::Failed { message }) => body.child(muted(
+            k,
+            format!("ConjureRGB stopped controlling this device: {message}. Turn it off and on to try again."),
+        )),
+        _ => body,
+    };
+    let picture = (!info.zones.is_empty()).then(|| {
+        el().w_full()
+            .h(PICTURE.1)
+            .radius(12.0)
+            .clip_rounded(12.0)
+            .fill(stage())
+            .center()
+            .role("img")
+            .label("Live preview of this device's lights")
+            .child(el().size(PICTURE.0, PICTURE.1).live_shape(&s.preview.device))
+    });
+    body.children(picture)
+        .child(color(k, d))
+        .children((!info.zones.is_empty()).then(|| zones(k, d)))
+        .child(col().w_full().gap(12.0).child(heading(k, "Behavior")).child(lifecycle::rows(
+            s,
+            k,
+            layer,
+            Some(&info.id),
+            &info.exit_actions,
+        )))
+        .child(facts(k, d))
+}
+
+fn color(k: &Kit, d: &DeviceStatus) -> El {
+    let (id, p) = (&d.info.id, &d.prefs);
+    let bind = |f: fn(&mut rgb_core::config::DevicePrefs, f64)| {
+        let id = id.clone();
+        move |s: &mut State, v: f32, _: bool| {
+            let v = (f64::from(v) * 1000.0).round() / 1000.0;
+            s.update_prefs(&id, |p| f(p, v));
+        }
+    };
+    let unit = |key: &str, v: f64| Slider::new(key, v as f32).range(0.0..=1.0).step(0.01);
+    let gamma = Slider::new("gamma", p.gamma as f32)
+        .range(*GAMMA.start() as f32..=*GAMMA.end() as f32)
+        .step(0.05)
+        .on_change(bind(|p, v| p.gamma = v));
+    let channels = row()
+        .w_full()
+        .gap(20.0)
+        .child(
+            slider(
+                k,
+                "red",
+                "Red",
+                percent(p.gain[0]),
+                unit("red", p.gain[0]).on_change(bind(|p, v| p.gain[0] = v)),
+                false,
+            )
+            .grow(1.0),
+        )
+        .child(
+            slider(
+                k,
+                "green",
+                "Green",
+                percent(p.gain[1]),
+                unit("green", p.gain[1]).on_change(bind(|p, v| p.gain[1] = v)),
+                false,
+            )
+            .grow(1.0),
+        )
+        .child(
+            slider(
+                k,
+                "blue",
+                "Blue",
+                percent(p.gain[2]),
+                unit("blue", p.gain[2]).on_change(bind(|p, v| p.gain[2] = v)),
+                false,
+            )
+            .grow(1.0),
+        );
+    let labels = ChannelOrder::ALL.map(|(_, label)| label);
+    let current = ChannelOrder::ALL.iter().position(|(o, _)| *o == p.order);
+    let owner = id.clone();
+    let order =
+        SegmentedControl::new(&labels, current).key("order").label("Channel order").fit().on_pick(
+            move |s: &mut State, i, _| {
+                s.update_prefs(&owner, |p| p.order = ChannelOrder::ALL[i].0);
+            },
+        );
+    col()
+        .w_full()
+        .gap(18.0)
+        .child(heading(k, "Color"))
+        .child(slider(
+            k,
+            "device-brightness",
+            "Brightness",
+            percent(p.brightness),
+            unit("device-brightness", p.brightness).on_change(bind(|p, v| p.brightness = v)),
+            false,
+        ))
+        .child(channels)
+        .child(slider(k, "gamma", "Gamma", format!("{:.2}", p.gamma), gamma, false))
+        .child(setting(
+            k,
+            "Channel order",
+            Some("Change this only if colors come out swapped."),
+            order.build(k),
+        ))
+}
+
+fn zones(k: &Kit, d: &DeviceStatus) -> El {
+    let rows = d.info.zones.iter().map(|z| zone(k, d, z));
+    col().w_full().gap(12.0).child(heading(k, "Zones")).children(rows)
+}
+
+fn zone(k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
+    let prefs = d.prefs.zones.get(&z.id).cloned().unwrap_or_default();
+    let change = |f: fn(&mut ZonePrefs, usize)| {
+        let (id, zone) = (d.info.id.clone(), z.id.clone());
+        move |s: &mut State, n: usize| {
+            s.update_prefs(&id, |p| f(p.zones.entry(zone.clone()).or_default(), n));
+        }
+    };
+    let (flip, turn) =
+        (change(|p, _| p.enabled = !p.enabled), change(|p, _| p.reversed = !p.reversed));
+    let count = match (z.resizable_to, prefs.leds) {
+        (Some(max), Some(n)) => n.min(max),
+        _ => z.leds.len(),
+    };
+    let reverse = (count > 1).then(|| {
+        Button::new(if prefs.reversed { "Reversed" } else { "Reverse" })
+            .variant(if prefs.reversed {
+                ButtonVariant::Neutral
+            } else {
+                ButtonVariant::GhostMuted
+            })
+            .pressed(prefs.reversed)
+            .on_press(move |s: &mut State| turn(s, 0))
+            .build(k)
+            .label(format!("Reverse {}", z.name))
+    });
+    let switch = Switch::new(prefs.enabled)
+        .key(format!("zone-{}", z.id))
+        .label(format!("Light {}", z.name))
+        .hide_label()
+        .on_toggle(move |s: &mut State| flip(s, 0))
+        .build(k);
+    let controls = row().gap(12.0).center_y().children(reverse).child(switch);
+    let note = if count == 1 { "1 LED".into() } else { format!("{count} LEDs") };
+    let length = z.resizable_to.map(|max| {
+        let set = change(|p, n| p.leds = Some(n));
+        let control = Slider::new(format!("leds-{}", z.id), count as f32)
+            .range(0.0..=max as f32)
+            .step(1.0)
+            .on_change(move |s: &mut State, v, _| set(s, v.round() as usize));
+        slider(
+            k,
+            &format!("leds-{}", z.id),
+            "LEDs on this header",
+            count.to_string(),
+            control,
+            false,
+        )
+    });
+    col()
+        .key(format!("zone-row-{}", z.id))
+        .w_full()
+        .gap(8.0)
+        .child(setting(k, &z.name, Some(&note), controls))
+        .children(length)
+}
+
+fn facts(k: &Kit, d: &DeviceStatus) -> El {
+    let info = &d.info;
+    let leds: usize = info.zones.iter().map(|z| z.leds.len()).sum();
+    let mut facts = vec![
+        ("Connection", info.connection.label().to_string()),
+        ("Hardware ID", info.hardware_id.clone()),
+    ];
+    if info.is_supported() {
+        facts.push(("Driver", info.driver.clone()));
+        facts.push(("Lights", format!("{leds} LEDs in {} zones", info.zones.len())));
+        facts.push(("Fastest update", format!("{:.0} times a second", info.max_fps)));
+        facts.push(("Updates sent", d.writes.to_string()));
+    }
+    match &info.support {
+        Support::Verified => facts.push(("Support", "Tested on this hardware".into())),
+        Support::Experimental { note } => facts.push(("Support", format!("Experimental. {note}"))),
+        Support::Unsupported { .. } => {}
+    }
+    let line = |(name, value): (&str, String)| {
+        row()
+            .w_full()
+            .gap(16.0)
+            .child(text(name.to_string()).font(k.ty.ui.lh(18.0)).color(k.c.text_muted).w(120.0))
+            .child(
+                text(value)
+                    .font(k.ty.ui.lh(18.0))
+                    .color(k.c.text_base)
+                    .wrap()
+                    .grow(1.0)
+                    .shrink()
+                    .selectable(true),
+            )
+    };
+    col()
+        .w_full()
+        .gap(8.0)
+        .child(heading(k, "About this device"))
+        .children(facts.into_iter().map(line))
+}
+
+/// Asks before an unproven driver is used for the first time.
+pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let device = s.confirm.as_ref().and_then(|id| s.device(id));
+    let (name, note) = match device.map(|d| (&d.info.name, &d.info.support)) {
+        Some((name, Support::Experimental { note })) => (name.as_str(), note.as_str()),
+        _ => ("", ""),
+    };
+    let conflict = match s.status.conflicts.is_empty() {
+        true => String::new(),
+        false => format!(" Stop {} first.", s.status.conflicts.join(" and ")),
+    };
+    ask(
+        k,
+        layer,
+        "confirm-experimental",
+        device.is_some(),
+        &format!("Turn on {name}?"),
+        format!(
+            "This driver is experimental. {note} It sends lighting commands only and never saves \
+             anything to the device.{conflict}"
+        ),
+        ("Turn on", ButtonVariant::Contrast),
+        |s| s.confirm = None,
+        State::accept_experimental,
+    );
+}

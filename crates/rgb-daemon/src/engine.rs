@@ -1,0 +1,821 @@
+use crate::worker::{Event, Worker};
+use rgb_core::config::{Config, DevicePrefs, Settings, WakeAction};
+use rgb_core::ipc::*;
+use rgb_core::*;
+use rgb_effects::{Clock, Correction, Layout, Library, Player};
+use std::collections::BTreeMap;
+use std::fmt::Write;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+/// What the engine needs from the program around it.
+pub struct Environment {
+    pub paths: Paths,
+    pub backends: Vec<Box<dyn Backend>>,
+    /// Names other lighting software that is running.
+    pub conflicts: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Adds or removes the login entry.
+    pub start_at_login: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StopReason {
+    Exit,
+    Shutdown,
+}
+
+/// How long an identified device flashes: three slow flashes, well under the rate that can
+/// trouble people with photosensitive epilepsy.
+const IDENTIFY: Duration = Duration::from_millis(3000);
+const IDENTIFY_HALF: u128 = 500;
+const STOP_LIMIT: Duration = Duration::from_millis(2500);
+/// Windows gives programs about two seconds before it suspends them.
+const SUSPEND_LIMIT: Duration = Duration::from_millis(1500);
+const SAVE_DELAY: Duration = Duration::from_millis(500);
+const RETRY_DELAY: Duration = Duration::from_secs(2);
+const MAX_RETRIES: u32 = 5;
+const CONFLICTS_AGE: Duration = Duration::from_secs(5);
+
+pub struct Engine {
+    shared: Arc<Shared>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+struct Shared {
+    environment: Environment,
+    log: Logger,
+    state: Mutex<State>,
+    /// Wakes the animator.
+    changed: Condvar,
+    tasks: Sender<Task>,
+}
+
+enum Task {
+    Scan,
+    /// Scan shortly, because a device dropped out or may still be waking up.
+    ScanSoon,
+    Save,
+    Stop,
+}
+
+struct State {
+    config: Config,
+    library: Library,
+    clock: Clock,
+    player: Option<Player>,
+    devices: BTreeMap<String, Device>,
+    conflicts: Vec<String>,
+    conflicts_at: Instant,
+    revision: u64,
+    effects_revision: u64,
+    scanning: bool,
+    notice: Option<String>,
+    suspended: bool,
+    stopping: bool,
+    generation: u64,
+}
+
+/// A device that is present, or was earlier in this run.
+struct Device {
+    info: DeviceInfo,
+    backend: usize,
+    open: Option<Arc<dyn Open>>,
+    state: DeviceState,
+    worker: Option<Worker>,
+    /// Tells the current worker's reports from those of an earlier one.
+    generation: u64,
+    layout: Layout,
+    correction: Correction,
+    /// The frame being rendered, and the last one handed to the worker.
+    frame: Vec<Rgb>,
+    shown: Vec<Rgb>,
+    stale: bool,
+    identify: Option<Instant>,
+    retries: u32,
+}
+
+impl Device {
+    fn is_running(&self) -> bool {
+        matches!(self.state, DeviceState::Active | DeviceState::Starting)
+    }
+
+    /// Gives the device up if it is being driven, using `action` or the nearest it supports.
+    fn finish(&mut self, action: ExitAction, state: DeviceState) {
+        if self.is_running()
+            && let Some(worker) = &self.worker
+        {
+            worker.finish(action.supported_by(&self.info.exit_actions));
+        }
+        self.identify = None;
+        self.state = state;
+    }
+}
+
+impl Engine {
+    pub fn start(environment: Environment) -> Self {
+        let (config, problem) = Config::load(&environment.paths.config_file());
+        let log = Logger::new(&environment.paths.log_file(), config.settings.log_level);
+        log.info(format_args!("engine {} started", env!("CARGO_PKG_VERSION")));
+        let (library, problems) = Library::load(&environment.paths.effects_dir());
+        for p in problem.iter().chain(&problems) {
+            log.warn(p);
+        }
+        let now = Instant::now();
+        let mut state = State {
+            clock: Clock::new(now, 0.0, 1.0),
+            config,
+            library,
+            player: None,
+            devices: BTreeMap::new(),
+            conflicts: Vec::new(),
+            conflicts_at: now,
+            revision: 1,
+            effects_revision: 1,
+            scanning: true,
+            notice: problem,
+            suspended: false,
+            stopping: false,
+            generation: 0,
+        };
+        state.load_player();
+        state.update_rate(now);
+        let (tasks, inbox) = channel();
+        let _ = tasks.send(Task::Scan);
+        let shared = Arc::new(Shared {
+            environment,
+            log,
+            state: Mutex::new(state),
+            changed: Condvar::new(),
+            tasks,
+        });
+        let spawn = |name: &str, body: Box<dyn FnOnce() + Send>| {
+            std::thread::Builder::new()
+                .name(name.into())
+                .stack_size(512 * 1024)
+                .spawn(body)
+                .expect("the system can start a thread")
+        };
+        let (a, h) = (shared.clone(), shared.clone());
+        let threads = vec![
+            spawn("animator", Box::new(move || a.animate())),
+            spawn("housekeeping", Box::new(move || h.keep_house(&inbox))),
+        ];
+        Engine { shared, threads: Mutex::new(threads) }
+    }
+
+    /// Carries out a client's request. [`Request::Quit`] is only acknowledged; the caller ends
+    /// the program by calling [`Engine::stop`].
+    pub fn handle(&self, request: Request) -> Response {
+        self.shared.handle(request).unwrap_or_else(|message| Response::Error { message })
+    }
+
+    /// Looks for devices again, after something was plugged in or pulled out.
+    pub fn rescan(&self) {
+        self.shared.send(Task::Scan);
+    }
+
+    pub fn is_paused(&self) -> bool {
+        self.shared.lock().config.lighting.paused
+    }
+
+    /// Applies each device's sleep behaviour. Returns once that is done or time is up.
+    pub fn suspend(&self) {
+        self.shared.log.info("the system is going to sleep");
+        let mut state = self.shared.lock();
+        state.suspended = true;
+        let State { devices, config, .. } = &mut *state;
+        for (id, device) in devices.iter_mut().filter(|(_, d)| d.is_running()) {
+            let own = config.devices.get(id).and_then(|p| p.sleep);
+            device.finish(own.unwrap_or(config.settings.lifecycle.sleep), DeviceState::Asleep);
+        }
+        state.touch();
+        drop(state);
+        self.shared.wait_for_workers(SUSPEND_LIMIT);
+    }
+
+    pub fn resume(&self) {
+        let mut state = self.shared.lock();
+        if std::mem::take(&mut state.suspended) {
+            state.touch();
+            self.shared.log.info("the system woke up");
+            // USB devices come back over the next moments.
+            self.shared.send(Task::ScanSoon);
+        }
+    }
+
+    /// Stops the animation, applies each device's exit behaviour and saves settings.
+    pub fn stop(&self, reason: StopReason) {
+        let shared = &self.shared;
+        {
+            let mut state = shared.lock();
+            if std::mem::replace(&mut state.stopping, true) {
+                return;
+            }
+            let State { devices, config, .. } = &mut *state;
+            for (id, device) in devices {
+                let (prefs, all) = (config.devices.get(id), &config.settings.lifecycle);
+                let action = match reason {
+                    StopReason::Exit => prefs.and_then(|p| p.exit).unwrap_or(all.exit),
+                    StopReason::Shutdown => prefs.and_then(|p| p.shutdown).unwrap_or(all.shutdown),
+                };
+                device.finish(action, DeviceState::Off);
+            }
+        }
+        shared.changed.notify_all();
+        shared.send(Task::Stop);
+        shared.wait_for_workers(STOP_LIMIT);
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        // A scan stuck inside a system call must not hold up shutdown.
+        let deadline = Instant::now() + Duration::from_millis(500);
+        while threads.iter().any(|t| !t.is_finished()) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        shared.save();
+        shared.log.info("engine stopped");
+    }
+}
+
+impl State {
+    fn touch(&mut self) {
+        self.revision += 1;
+    }
+
+    /// Prepares the selected effect, falling back to the first one if it no longer exists.
+    fn load_player(&mut self) {
+        let lighting = &mut self.config.lighting;
+        let effect = self.library.get(&lighting.effect).or(self.library.effects().first());
+        self.player = effect.and_then(|effect| {
+            lighting.effect.clone_from(&effect.id);
+            let values = lighting.parameters.get(&effect.id).cloned().unwrap_or_default();
+            Player::new(&effect.document, &values, lighting.reverse).ok()
+        });
+    }
+
+    fn update_rate(&mut self, now: Instant) {
+        let lighting = &self.config.lighting;
+        self.clock.set_rate(now, if lighting.paused { 0.0 } else { lighting.speed });
+    }
+
+    /// Applies a device's preferences to how it is drawn.
+    fn arrange(&mut self, id: &str) {
+        let Some(device) = self.devices.get_mut(id) else { return };
+        let default = DevicePrefs::default();
+        let prefs = self.config.devices.get(id).unwrap_or(&default);
+        device.layout = Layout::new(&device.info.zones, prefs);
+        device.correction = Correction::new(prefs, self.config.lighting.brightness);
+        device.stale = true;
+    }
+
+    fn arrange_all(&mut self) {
+        let ids: Vec<String> = self.devices.keys().cloned().collect();
+        ids.iter().for_each(|id| self.arrange(id));
+    }
+
+    /// Draws one frame. Returns how long to wait before the next, or `None` if nothing will move
+    /// until something changes.
+    fn draw(&mut self, now: Instant) -> Option<Duration> {
+        let time = self.clock.time(now);
+        let player = self.player.as_mut()?;
+        player.set_time(time);
+        let mut moving = self.clock.is_running() && player.moves_after(time);
+        let mut fastest = 0f32;
+        for device in self.devices.values_mut().filter(|d| d.state == DeviceState::Active) {
+            let Some(worker) = &device.worker else { continue };
+            fastest = fastest.max(device.info.max_fps);
+            let flashing = device.identify.map(|start| now.saturating_duration_since(start));
+            match flashing.filter(|elapsed| *elapsed < IDENTIFY) {
+                Some(elapsed) => {
+                    let lit = (elapsed.as_millis() / IDENTIFY_HALF).is_multiple_of(2);
+                    let color = if lit { Rgb::WHITE } else { Rgb::BLACK };
+                    device.layout.fill(color, &device.correction, &mut device.frame);
+                    moving = true;
+                }
+                None => {
+                    device.identify = None;
+                    device.layout.render(player.sampler(), &device.correction, &mut device.frame);
+                }
+            }
+            if std::mem::take(&mut device.stale) || device.frame != device.shown {
+                worker.show(&device.frame, device.layout.zones());
+                device.shown.clone_from(&device.frame);
+            }
+        }
+        let fps = fastest.min(self.config.settings.fps as f32);
+        (moving && fps > 0.0).then(|| Duration::from_secs_f32(1.0 / fps))
+    }
+
+    fn status(&self) -> Status {
+        let devices = self.devices.iter().map(|(id, d)| DeviceStatus {
+            info: d.info.clone(),
+            prefs: self.config.devices.get(id).cloned().unwrap_or_default(),
+            state: d.state.clone(),
+            writes: d.worker.as_ref().map_or(0, Worker::writes),
+        });
+        Status {
+            protocol: PROTOCOL,
+            version: env!("CARGO_PKG_VERSION").into(),
+            revision: self.revision,
+            effects_revision: self.effects_revision,
+            lighting: self.config.lighting.clone(),
+            time: self.clock.time(Instant::now()),
+            settings: self.config.settings.clone(),
+            devices: devices.collect(),
+            conflicts: self.conflicts.clone(),
+            scanning: self.scanning,
+            notice: self.notice.clone(),
+        }
+    }
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn send(&self, task: Task) {
+        let _ = self.tasks.send(task);
+    }
+
+    fn animate(&self) {
+        let mut deadline = Instant::now();
+        let mut state = self.lock();
+        while !state.stopping {
+            let now = Instant::now();
+            match state.draw(now) {
+                Some(period) => {
+                    // Deadlines are absolute, so the time a frame takes does not add up.
+                    deadline += period;
+                    if deadline < now {
+                        deadline = now + period;
+                    }
+                    drop(state);
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    state = self.lock();
+                }
+                None => state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
+            }
+        }
+    }
+
+    fn keep_house(self: &Arc<Self>, inbox: &Receiver<Task>) {
+        let (mut scan_at, mut save_at) = (None::<Instant>, None::<Instant>);
+        loop {
+            let next = scan_at.into_iter().chain(save_at).min();
+            let task = match next {
+                Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            let now = Instant::now();
+            match task {
+                Ok(Task::Scan) => scan_at = Some(now),
+                Ok(Task::ScanSoon) => scan_at = scan_at.or(Some(now + RETRY_DELAY)),
+                Ok(Task::Save) => save_at = save_at.or(Some(now + SAVE_DELAY)),
+                Ok(Task::Stop) | Err(RecvTimeoutError::Disconnected) => return,
+                Err(RecvTimeoutError::Timeout) => {}
+            }
+            if save_at.is_some_and(|at| at <= now) {
+                save_at = None;
+                self.save();
+            }
+            if scan_at.is_some_and(|at| at <= now) {
+                scan_at = None;
+                self.scan();
+            }
+        }
+    }
+
+    fn save(&self) {
+        let config = self.lock().config.clone();
+        if let Err(e) = config.save(&self.environment.paths.config_file()) {
+            self.log.warn(format_args!("settings could not be saved: {e}"));
+            let mut state = self.lock();
+            state.notice = Some(format!("Settings could not be saved: {e}"));
+            state.touch();
+        }
+    }
+
+    fn scan(self: &Arc<Self>) {
+        let found: Vec<_> = self.environment.backends.iter().map(|b| b.detect()).collect();
+        let conflicts = (self.environment.conflicts)();
+        let mut state = self.lock();
+        if state.stopping {
+            return;
+        }
+        state.conflicts = conflicts;
+        state.conflicts_at = Instant::now();
+        state.scanning = false;
+        let mut seen: Vec<String> = Vec::new();
+        for (index, result) in found.into_iter().enumerate() {
+            let name = self.environment.backends[index].name();
+            match result {
+                Ok(devices) => {
+                    for detected in devices {
+                        seen.push(detected.info.id.clone());
+                        self.merge(&mut state, index, detected);
+                    }
+                }
+                // Not knowing is different from the devices being gone.
+                Err(e) => {
+                    self.log.warn(format_args!("{name}: detection failed: {e}"));
+                    let known = state.devices.iter().filter(|(_, d)| d.backend == index);
+                    seen.extend(known.map(|(id, _)| id.clone()));
+                }
+            }
+        }
+        let State { devices, config, .. } = &mut *state;
+        devices.retain(|id, device| {
+            if seen.contains(id) {
+                return true;
+            }
+            if device.state != DeviceState::Disconnected {
+                self.log.info(format_args!("{} was disconnected", device.info.name));
+                device.finish(ExitAction::KeepLast, DeviceState::Disconnected);
+                device.open = None;
+            }
+            config.devices.get(id).is_some_and(|p| p.enabled)
+        });
+        state.touch();
+        self.start_enabled(&mut state);
+    }
+
+    fn merge(&self, state: &mut State, backend: usize, detected: Detected) {
+        let id = detected.info.id.clone();
+        if let Some(known) = state.devices.get_mut(&id) {
+            known.open = detected.open.map(Arc::from);
+            if known.state == DeviceState::Disconnected {
+                self.log.info(format_args!("{} was reconnected", known.info.name));
+                known.info = detected.info;
+                known.state = DeviceState::Off;
+                known.retries = 0;
+                state.arrange(&id);
+            }
+            return;
+        }
+        let info = detected.info;
+        self.log.info(format_args!(
+            "found {} ({}, {})",
+            info.name,
+            info.hardware_id,
+            info.support.label()
+        ));
+        if let Some(prefs) = state.config.devices.get_mut(&id) {
+            prefs.name.clone_from(&info.name);
+        }
+        let device = Device {
+            state: if info.is_supported() { DeviceState::Off } else { DeviceState::Unsupported },
+            backend,
+            open: detected.open.map(Arc::from),
+            info,
+            worker: None,
+            generation: 0,
+            layout: Layout::default(),
+            correction: Correction::new(&DevicePrefs::default(), 1.0),
+            frame: Vec::new(),
+            shown: Vec::new(),
+            stale: true,
+            identify: None,
+            retries: 0,
+        };
+        state.devices.insert(id.clone(), device);
+        state.arrange(&id);
+    }
+
+    /// Takes control of every device the user has enabled that is present and not yet running.
+    fn start_enabled(self: &Arc<Self>, state: &mut State) {
+        if state.suspended || state.stopping {
+            return;
+        }
+        let State { devices, config, generation, .. } = state;
+        for (id, device) in devices {
+            let Some(prefs) = config.devices.get(id).filter(|p| p.enabled) else { continue };
+            let allowed = match device.info.support {
+                Support::Verified => true,
+                Support::Experimental { .. } => prefs.accepted_experimental,
+                Support::Unsupported { .. } => false,
+            };
+            let ready = match device.state {
+                DeviceState::Off => true,
+                DeviceState::Asleep => {
+                    prefs.wake.unwrap_or(config.settings.lifecycle.wake) == WakeAction::Resume
+                }
+                DeviceState::Failed { .. } => {
+                    device.retries += 1;
+                    device.retries <= MAX_RETRIES
+                }
+                _ => false,
+            };
+            let Some(open) = device.open.clone().filter(|_| allowed && ready) else { continue };
+            *generation += 1;
+            device.generation = *generation;
+            let (shared, id, current) = (self.clone(), id.clone(), *generation);
+            let report = move |event| shared.on_event(&id, current, event);
+            match Worker::start(open, device.info.max_fps, device.worker.take(), report) {
+                Ok(worker) => {
+                    device.worker = Some(worker);
+                    device.state = DeviceState::Starting;
+                }
+                Err(e) => device.state = DeviceState::Failed { message: e.to_string() },
+            }
+        }
+    }
+
+    fn on_event(&self, id: &str, generation: u64, event: Event) {
+        let mut state = self.lock();
+        let Some(device) = state.devices.get_mut(id).filter(|d| d.generation == generation) else {
+            return;
+        };
+        let name = &device.info.name;
+        match event {
+            Event::Opened(zones) if device.state == DeviceState::Starting => {
+                self.log.info(format_args!("{name}: lighting control started"));
+                device.state = DeviceState::Active;
+                if let Some(zones) = zones {
+                    device.info.zones = zones;
+                }
+                state.arrange(id);
+            }
+            Event::Opened(_) => {}
+            Event::Finished(None) => self.log.info(format_args!("{name}: lighting control ended")),
+            Event::Finished(Some(problem)) => {
+                self.log
+                    .warn(format_args!("{name}: the final lighting was not applied: {problem}"));
+            }
+            Event::Failed(error) => {
+                self.log.warn(format_args!("{name}: {error}"));
+                if device.is_running() {
+                    device.state = DeviceState::Failed { message: error.to_string() };
+                    if matches!(error, DeviceError::Unexpected(_)) {
+                        // Do not keep talking to something that is not what it should be.
+                        device.retries = MAX_RETRIES;
+                    } else if device.retries < MAX_RETRIES {
+                        self.send(Task::ScanSoon);
+                    }
+                }
+            }
+        }
+        state.touch();
+        self.changed.notify_all();
+    }
+
+    fn wait_for_workers(&self, limit: Duration) {
+        let deadline = Instant::now() + limit;
+        let busy = || {
+            self.lock().devices.values().any(|d| d.worker.as_ref().is_some_and(|w| !w.is_done()))
+        };
+        while busy() {
+            if Instant::now() >= deadline {
+                self.log.warn("a device did not finish in time");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn handle(self: &Arc<Self>, request: Request) -> Result<Response, String> {
+        // These take time, so they run before the state is locked.
+        let refreshed = match &request {
+            Request::Status if self.lock().conflicts_at.elapsed() > CONFLICTS_AGE => {
+                Some((self.environment.conflicts)())
+            }
+            Request::Diagnostics => return Ok(Response::Diagnostics { report: self.report() }),
+            Request::SetSettings { settings } => {
+                self.apply_start_at_login(settings)?;
+                None
+            }
+            _ => None,
+        };
+        let mut guard = self.lock();
+        let state = &mut *guard;
+        let now = Instant::now();
+        let mut response = Response::Ok;
+        match request {
+            Request::Status => {
+                if let Some(conflicts) = refreshed {
+                    state.conflicts_at = now;
+                    if conflicts != state.conflicts {
+                        state.conflicts = conflicts;
+                        state.touch();
+                    }
+                }
+                return Ok(Response::Status(Box::new(state.status())));
+            }
+            Request::Effects => {
+                let effects = state.library.effects().iter().map(|e| EffectEntry {
+                    id: e.id.clone(),
+                    built_in: e.file.is_none(),
+                    document: e.document.clone(),
+                });
+                return Ok(Response::Effects { effects: effects.collect() });
+            }
+            Request::Quit => return Ok(Response::Ok),
+            Request::Diagnostics => unreachable!("answered above"),
+            Request::SetLighting { change } => {
+                let effect = match change.effect {
+                    Some(name) => {
+                        Some(state.library.find(&name).ok_or("there is no such effect")?.id.clone())
+                    }
+                    None => None,
+                };
+                let lighting = &mut state.config.lighting;
+                let reload = effect.is_some() || change.reverse.is_some();
+                let restart = effect.as_ref().is_some_and(|e| *e != lighting.effect);
+                lighting.effect = effect.unwrap_or_else(|| lighting.effect.clone());
+                lighting.speed = change.speed.unwrap_or(lighting.speed);
+                lighting.brightness = change.brightness.unwrap_or(lighting.brightness);
+                lighting.reverse = change.reverse.unwrap_or(lighting.reverse);
+                lighting.paused = change.paused.unwrap_or(lighting.paused);
+                state.config.sanitize();
+                if reload {
+                    state.load_player();
+                }
+                if restart {
+                    state.clock.restart(now);
+                }
+                state.update_rate(now);
+                if change.brightness.is_some() {
+                    state.arrange_all();
+                }
+            }
+            Request::SetParameter { effect, parameter, value } => {
+                let found = state.library.find(&effect).ok_or("there is no such effect")?;
+                let known = found.document.parameters.iter().find(|p| p.id == parameter);
+                let known = known.ok_or("the effect has no such parameter")?;
+                if value.as_ref().is_some_and(|v| !known.accepts(v)) {
+                    return Err(format!("that value does not suit {}", known.label()));
+                }
+                let stored = &mut state.config.lighting.parameters;
+                let mut values = stored.get(&found.id).cloned().unwrap_or_default();
+                match value.filter(|v| *v != known.default_value()) {
+                    Some(value) => values.insert(parameter, value),
+                    None => values.remove(&parameter),
+                };
+                if values.is_empty() {
+                    stored.remove(&found.id);
+                } else {
+                    stored.insert(found.id.clone(), values);
+                }
+                if found.id == state.config.lighting.effect {
+                    state.load_player();
+                }
+            }
+            Request::SetDeviceEnabled { device: id, enabled, accept_experimental } => {
+                let device = state.devices.get_mut(&id).ok_or("there is no such device")?;
+                let prefs = state.config.devices.entry(id.clone()).or_default();
+                if enabled {
+                    match &device.info.support {
+                        Support::Unsupported { reason } => {
+                            return Err(format!("{} is not supported. {reason}", device.info.name));
+                        }
+                        Support::Experimental { note }
+                            if !prefs.accepted_experimental && !accept_experimental =>
+                        {
+                            return Err(format!(
+                                "the driver for {} is experimental and has to be confirmed. {note}",
+                                device.info.name
+                            ));
+                        }
+                        Support::Experimental { .. } => prefs.accepted_experimental = true,
+                        Support::Verified => {}
+                    }
+                    device.retries = 0;
+                    if matches!(device.state, DeviceState::Failed { .. } | DeviceState::Asleep) {
+                        device.state = DeviceState::Off;
+                    }
+                } else {
+                    let exit = prefs.exit.unwrap_or(state.config.settings.lifecycle.exit);
+                    let release = device.info.exit_actions.contains(&ExitKind::Release);
+                    let action = if release { ExitAction::Release } else { exit };
+                    let next = match device.state {
+                        DeviceState::Disconnected => DeviceState::Disconnected,
+                        DeviceState::Unsupported => DeviceState::Unsupported,
+                        _ => DeviceState::Off,
+                    };
+                    device.finish(action, next);
+                }
+                prefs.enabled = enabled;
+                prefs.name.clone_from(&device.info.name);
+                state
+                    .devices
+                    .retain(|k, d| *k != id || enabled || d.state != DeviceState::Disconnected);
+                self.start_enabled(state);
+            }
+            Request::SetDevicePrefs { device: id, prefs } => {
+                let device = state.devices.get(&id).ok_or("there is no such device")?;
+                let can = |a: &Option<ExitAction>| {
+                    a.is_none_or(|a| device.info.exit_actions.contains(&a.kind()))
+                };
+                if ![prefs.exit, prefs.shutdown, prefs.sleep].iter().all(can) {
+                    return Err(format!("{} does not support that behavior", device.info.name));
+                }
+                let stored = state.config.devices.entry(id.clone()).or_default();
+                *stored = DevicePrefs {
+                    name: device.info.name.clone(),
+                    enabled: stored.enabled,
+                    accepted_experimental: stored.accepted_experimental,
+                    ..*prefs
+                };
+                stored.sanitize();
+                state.arrange(&id);
+            }
+            Request::ForgetDevice { device: id } => {
+                if let Some(device) = state.devices.get(&id)
+                    && device.is_running()
+                {
+                    return Err("turn the device off before forgetting it".into());
+                }
+                state.config.devices.remove(&id).ok_or("there is nothing saved for that device")?;
+                state.devices.retain(|k, d| *k != id || d.state != DeviceState::Disconnected);
+                state.arrange(&id);
+            }
+            Request::Identify { device: id } => {
+                let device = state.devices.get_mut(&id).ok_or("there is no such device")?;
+                if device.state != DeviceState::Active {
+                    return Err("only a device that is turned on can be identified".into());
+                }
+                device.identify = Some(now);
+            }
+            Request::Rescan => {
+                state.devices.values_mut().for_each(|d| d.retries = 0);
+                state.scanning = true;
+                state.notice = None;
+                self.send(Task::Scan);
+            }
+            Request::SetSettings { settings } => {
+                state.config.settings = settings;
+                state.config.sanitize();
+                self.log.set_level(state.config.settings.log_level);
+            }
+            Request::ImportEffect { source, select } => {
+                let (effect, warnings) = state.library.import(&source)?;
+                state.effects_revision += 1;
+                if select || effect == state.config.lighting.effect {
+                    state.config.lighting.effect.clone_from(&effect);
+                    state.clock.restart(now);
+                    state.load_player();
+                }
+                response = Response::Imported { effect, warnings };
+            }
+            Request::DeleteEffect { effect } => {
+                state.library.delete(&effect)?;
+                state.config.lighting.parameters.remove(&effect);
+                state.effects_revision += 1;
+                state.load_player();
+            }
+        }
+        state.touch();
+        drop(guard);
+        self.changed.notify_all();
+        self.send(Task::Save);
+        Ok(response)
+    }
+
+    fn apply_start_at_login(&self, settings: &Settings) -> Result<(), String> {
+        if settings.start_at_login == self.lock().config.settings.start_at_login {
+            return Ok(());
+        }
+        (self.environment.start_at_login)(settings.start_at_login)
+            .map_err(|e| format!("start at login could not be changed: {e}"))
+    }
+
+    /// Everything useful in a problem report, without serial numbers or file paths.
+    fn report(&self) -> String {
+        let status = self.lock().status();
+        let mut out = String::new();
+        let _ = writeln!(out, "ConjureRGB {} on {}", status.version, std::env::consts::OS);
+        let l = &status.lighting;
+        let _ = writeln!(
+            out,
+            "Effect {} at {:.0}% brightness, {}x speed{}",
+            l.effect,
+            l.brightness * 100.0,
+            l.speed,
+            if l.paused { ", paused" } else { "" }
+        );
+        let conflicts =
+            if status.conflicts.is_empty() { "none".into() } else { status.conflicts.join(", ") };
+        let _ = writeln!(out, "Other lighting software: {conflicts}\n\nDevices");
+        for d in &status.devices {
+            let i = &d.info;
+            let _ = writeln!(out, "  {} {} [{}]", i.manufacturer, i.name, i.hardware_id);
+            let driver = if i.driver.is_empty() { "none" } else { &i.driver };
+            let _ = writeln!(out, "    driver {driver}, {}", i.support.label());
+            let _ = writeln!(
+                out,
+                "    enabled {}, {:?}, {} writes",
+                d.prefs.enabled, d.state, d.writes
+            );
+            for z in &i.zones {
+                let _ = writeln!(out, "    zone {}: {} LEDs", z.id, z.leds.len());
+            }
+        }
+        for backend in &self.environment.backends {
+            let text = backend.diagnostics();
+            if !text.is_empty() {
+                let _ = write!(out, "\nBackend {}\n{text}", backend.name());
+            }
+        }
+        out
+    }
+}

@@ -1,0 +1,225 @@
+//! The connection to the engine. It lives on its own thread, so the window never waits for the
+//! engine, and the engine never waits for the window.
+
+use crate::state::State;
+use rgb_core::Paths;
+use rgb_core::ipc::{EffectEntry, Request, Response, Status};
+use rgb_platform_windows::{Client, start_engine};
+use rune::AppHandle;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::time::{Duration, Instant};
+
+const POLL: Duration = Duration::from_millis(250);
+const RECONNECT: Duration = Duration::from_millis(1000);
+
+pub enum Message {
+    /// A request, and its number in the order the window made them.
+    Send(u64, Request),
+    /// Start the engine if it is not running.
+    Start,
+    /// Send this last request, answer, and end.
+    Finish(Option<Request>, Sender<()>),
+}
+
+#[derive(Clone)]
+pub struct Link(Sender<Message>);
+
+/// What the engine said, for [`State::hear`].
+pub enum News {
+    Status { status: Box<Status>, seen: u64 },
+    Effects(Vec<EffectEntry>),
+    Imported { warnings: Vec<String> },
+    Report(String),
+    Problem(String),
+    Lost(String),
+}
+
+impl Link {
+    pub fn start(app: AppHandle<State>) -> Self {
+        let (sender, inbox) = channel();
+        let _ = std::thread::Builder::new()
+            .name("engine link".into())
+            .stack_size(512 * 1024)
+            .spawn(move || Worker { app, seen: 0, effects: None }.run(&inbox));
+        Link(sender)
+    }
+
+    pub fn send(&self, message: Message) {
+        let _ = self.0.send(message);
+    }
+
+    /// Delivers everything sent so far, then `last`. Bounded, as the window is waiting to close.
+    pub fn finish(&self, last: Option<Request>) {
+        let (done, wait) = channel();
+        self.send(Message::Finish(last, done));
+        let _ = wait.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+struct Worker {
+    app: AppHandle<State>,
+    /// Number of the last request that was carried out.
+    seen: u64,
+    /// Revision of the effect list the window has.
+    effects: Option<u64>,
+}
+
+impl Worker {
+    fn tell(&self, news: News) {
+        self.app.update_if(move |s, tx| s.hear(news, tx));
+    }
+
+    fn run(&mut self, inbox: &Receiver<Message>) {
+        let mut start = true;
+        let mut client: Option<Client> = None;
+        let mut next = Instant::now();
+        loop {
+            if client.is_none() && Instant::now() >= next {
+                client = self.connect(std::mem::take(&mut start));
+                next = Instant::now() + if client.is_some() { Duration::ZERO } else { RECONNECT };
+            }
+            let mut waiting =
+                match inbox.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Ok(first) => vec![first],
+                    Err(RecvTimeoutError::Timeout) => Vec::new(),
+                    Err(RecvTimeoutError::Disconnected) => return,
+                };
+            waiting.extend(inbox.try_iter());
+            for message in coalesce(waiting) {
+                match message {
+                    Message::Send(number, request) => {
+                        self.seen = number;
+                        match client.as_mut().map(|c| c.request(&request)) {
+                            Some(Ok(response)) => self.answer(response),
+                            Some(Err(_)) => client = None,
+                            None => {}
+                        }
+                    }
+                    Message::Start => {
+                        start = true;
+                        next = Instant::now();
+                    }
+                    Message::Finish(last, done) => {
+                        if let (Some(client), Some(request)) = (client.as_mut(), last) {
+                            let _ = client.request(&request);
+                        }
+                        let _ = done.send(());
+                        return;
+                    }
+                }
+            }
+            if let Some(connected) = client.as_mut() {
+                match self.refresh(connected) {
+                    Ok(()) => next = Instant::now() + POLL,
+                    Err(_) => {
+                        client = None;
+                        next = Instant::now() + RECONNECT;
+                        self.tell(News::Lost("The engine stopped.".into()));
+                    }
+                }
+            }
+        }
+    }
+
+    fn connect(&mut self, start: bool) -> Option<Client> {
+        let result = Paths::discover().map_err(std::io::Error::other).and_then(|paths| {
+            if start { start_engine(&paths, &[]) } else { Client::connect(&paths) }
+        });
+        match result {
+            Ok(client) => {
+                self.effects = None;
+                Some(client)
+            }
+            Err(e) => {
+                if start {
+                    self.tell(News::Lost(format!("The engine could not be started: {e}")));
+                }
+                None
+            }
+        }
+    }
+
+    fn refresh(&mut self, client: &mut Client) -> std::io::Result<()> {
+        let unexpected = || std::io::Error::other("unexpected answer");
+        let Response::Status(status) = client.request(&Request::Status)? else {
+            return Err(unexpected());
+        };
+        if self.effects != Some(status.effects_revision) {
+            let Response::Effects { effects } = client.request(&Request::Effects)? else {
+                return Err(unexpected());
+            };
+            self.effects = Some(status.effects_revision);
+            self.tell(News::Effects(effects));
+        }
+        self.tell(News::Status { status, seen: self.seen });
+        Ok(())
+    }
+
+    fn answer(&self, response: Response) {
+        match response {
+            Response::Error { message } => self.tell(News::Problem(message)),
+            Response::Imported { warnings, .. } => self.tell(News::Imported { warnings }),
+            Response::Diagnostics { report } => self.tell(News::Report(report)),
+            _ => {}
+        }
+    }
+}
+
+/// Drops requests that the next one makes pointless, as while a slider is dragged.
+fn coalesce(messages: Vec<Message>) -> Vec<Message> {
+    let mut out: Vec<Message> = Vec::with_capacity(messages.len());
+    for message in messages {
+        if let (Some(Message::Send(_, old)), Message::Send(_, new)) = (out.last(), &message)
+            && replaces(new, old)
+        {
+            out.pop();
+        }
+        out.push(message);
+    }
+    out
+}
+
+fn replaces(new: &Request, old: &Request) -> bool {
+    match (new, old) {
+        (Request::SetLighting { change: n }, Request::SetLighting { change: o }) => {
+            o.effect.is_none()
+                && (o.speed.is_none() || n.speed.is_some())
+                && (o.brightness.is_none() || n.brightness.is_some())
+                && (o.reverse.is_none() || n.reverse.is_some())
+                && (o.paused.is_none() || n.paused.is_some())
+        }
+        (
+            Request::SetParameter { effect: ne, parameter: np, .. },
+            Request::SetParameter { effect: oe, parameter: op, .. },
+        ) => ne == oe && np == op,
+        (Request::SetDevicePrefs { device: n, .. }, Request::SetDevicePrefs { device: o, .. }) => {
+            n == o
+        }
+        (Request::SetSettings { .. }, Request::SetSettings { .. }) => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rgb_core::ipc::LightingChange;
+
+    #[test]
+    fn only_superseded_requests_are_dropped() {
+        let speed = |v| Request::SetLighting {
+            change: LightingChange { speed: Some(v), ..Default::default() },
+        };
+        let level = |v| Request::SetLighting {
+            change: LightingChange { brightness: Some(v), ..Default::default() },
+        };
+        let requests =
+            [speed(1.0), speed(2.0), speed(3.0), level(0.5), speed(4.0), Request::Rescan];
+        let messages = requests.into_iter().zip(1..).map(|(r, n)| Message::Send(n, r)).collect();
+        let kept: Vec<u64> = coalesce(messages)
+            .iter()
+            .map(|m| if let Message::Send(n, _) = m { *n } else { 0 })
+            .collect();
+        assert_eq!(kept, [3, 4, 5, 6]);
+    }
+}
