@@ -5,7 +5,7 @@
 
 use crate::theme::LAMP;
 use rgb_core::config::DevicePrefs;
-use rgb_core::{Rgb, Zone};
+use rgb_core::{Live, Rgb, Zone};
 use rgb_effects::{Clock, Correction, Layout, Player};
 use rune::{Color, LiveShape, Pixels, Shape};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -31,6 +31,8 @@ pub struct Preview {
 
 struct Scene {
     player: Option<Player>,
+    /// The engine's latest readings, for effects that follow them.
+    live: Option<Live>,
     clock: Clock,
     correction: Correction,
     size: (f32, f32),
@@ -52,6 +54,7 @@ impl Preview {
     pub fn new() -> Self {
         let scene = Scene {
             player: None,
+            live: None,
             clock: Clock::new(Instant::now(), 0.0, 1.0),
             correction: Correction::new(&DevicePrefs::default(), 1.0),
             size: (0.0, 0.0),
@@ -113,6 +116,12 @@ impl Preview {
         self.shared.1.notify_one();
     }
 
+    pub fn set_live(&self, live: Option<Live>) {
+        if self.lock().live != live {
+            self.change(|s| s.live = live);
+        }
+    }
+
     pub fn restart(&self) {
         self.change(|s| s.clock.restart(Instant::now()));
     }
@@ -158,6 +167,7 @@ impl Preview {
             let now = Instant::now();
             let time = scene.clock.time(now);
             let wanted = scene.window_shown && (scene.stage_shown || scene.device.is_some());
+            // Effects that follow readings move when those do, and otherwise only by themselves.
             let moving = scene.clock.is_running()
                 && scene.player.as_ref().is_some_and(|p| p.moves_after(time));
             if !wanted || !(moving || scene.stale) {
@@ -175,6 +185,7 @@ impl Preview {
 
     fn draw(&self, scene: &mut Scene, time: f64) {
         let Some(player) = scene.player.as_mut() else { return };
+        player.set_live(scene.live.as_ref());
         player.set_time(time);
         let sampler = player.sampler();
         if scene.stage_shown && scene.size.0 > 0.0 {
@@ -259,7 +270,8 @@ fn arrange(zones: &[Zone], prefs: &DevicePrefs, width: f32, height: f32) -> (Vec
 }
 
 /// A small still picture of an effect. Effects that are one colour everywhere are drawn with
-/// time running from left to right instead, so the picture shows what they do.
+/// time running from left to right instead, or what they follow rising, so the picture shows what
+/// they do.
 pub fn swatch(document: &rexf::Document, values: &rexf::Values) -> Pixels {
     const SIZE: (u32, u32) = (24, 12);
     let Ok(mut player) = Player::new(document, values, false) else { return Pixels::new() };
@@ -274,6 +286,7 @@ pub fn swatch(document: &rexf::Document, values: &rexf::Values) -> Pixels {
         for x in 0..SIZE.0 {
             let (u, v) = ((f64::from(x) + 0.5) / 24.0, (f64::from(y) + 0.5) / 12.0);
             if uniform {
+                player.set_share(u);
                 player.set_time(u * document.duration);
             }
             let [r, g, b] = still(u, v, &player);

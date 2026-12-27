@@ -1,11 +1,11 @@
 //! The window, driven as a user would, without a screen or an engine.
 
-use crate::demo::fill;
+use crate::demo::{fill, follow};
 use crate::link::News;
 use crate::state::{Page, State};
 use crate::views;
-use rgb_core::Support;
 use rgb_core::ipc::DeviceState;
+use rgb_core::{Live, Support};
 use rune::{Env, Runtime, Tx};
 
 type Window = Runtime<State>;
@@ -220,4 +220,50 @@ fn the_finder_closes_when_the_engine_ends_it() {
     let news = News::Status { status: Box::new(status), seen: u64::MAX };
     assert!(window.state.hear(news, &mut Tx::default()), "the window is redrawn");
     assert!(window.state.finder.is_none());
+}
+
+#[test]
+fn a_header_that_is_off_hides_its_led_controls() {
+    let mut window = open_board();
+    let controls = ["leds-argb-1", "less-argb-1", "more-argb-1", "find-argb-1"];
+    let shown = |w: &Window| controls.map(|c| is_shown(w, c));
+    assert_eq!(shown(&window), [true; 4]);
+    window.state.set_leds(BOARD, "argb-1", 12);
+    settle(&mut window);
+    click(&mut window, "find-argb-1");
+    click(&mut window, "zone-argb-1");
+    assert_eq!(shown(&window), [false; 4]);
+    assert!(!is_shown(&window, "finder") && window.state.finder.is_none(), "the search ends");
+    assert!(is_shown(&window, "find-argb-2"), "other headers keep theirs");
+    click(&mut window, "zone-argb-1");
+    assert_eq!(shown(&window), [true; 4]);
+    assert_eq!(leds(&window, "argb-1"), Some(12), "the number is kept");
+}
+
+#[test]
+fn what_a_reading_sets_is_shown_but_not_offered() {
+    let mut window = open(Page::Lighting);
+    click(&mut window, "org.conjurergb.gpu-temperature");
+    assert!(is_shown(&window, "parameter-hot") && !is_shown(&window, "parameter-heat"));
+    let says = |w: &Window, text: &str| format!("{:?}", w.accessibility_tree()).contains(text);
+    assert!(says(&window, "Turn on a device to see it move"));
+    follow(&mut window.state, Live { gpu_temperature: Some(66.4), ..Default::default() });
+    settle(&mut window);
+    assert!(says(&window, "66 °C"));
+
+    // A new degree is worth redrawing the window for; less is not.
+    let mut news = |celsius| {
+        let mut status = window.state.status.clone();
+        status.live = Some(Live { gpu_temperature: Some(celsius), ..Default::default() });
+        let news = News::Status { status: Box::new(status), seen: u64::MAX };
+        window.state.hear(news, &mut Tx::default())
+    };
+    assert_eq!([news(66.3), news(67.0), news(67.1)], [false, true, false]);
+
+    click(&mut window, "org.conjurergb.music");
+    follow(&mut window.state, Live { problem: Some("No sound output.".into()), ..Live::default() });
+    settle(&mut window);
+    assert!(says(&window, "No sound output."));
+    click(&mut window, "org.conjurergb.static");
+    assert!(!is_shown(&window, "following"));
 }

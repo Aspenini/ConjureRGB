@@ -60,6 +60,34 @@ impl Control for MockDevice {
     }
 }
 
+/// Made-up readings: a beat twice a second, and a card that warms up and cools down.
+pub struct MockSensor {
+    sense: Sense,
+    start: std::time::Instant,
+}
+
+impl MockSensor {
+    pub fn new(sense: Sense) -> Self {
+        MockSensor { sense, start: std::time::Instant::now() }
+    }
+}
+
+impl Sensor for MockSensor {
+    fn read(&mut self, live: &mut Live) {
+        let t = self.start.elapsed().as_secs_f32();
+        let since = |period: f32| t % period;
+        match self.sense {
+            Sense::Sound => {
+                live.bass = (-since(0.5) * 6.0).exp();
+                live.treble = (-since(0.25) * 14.0).exp() * 0.6;
+                live.middle = 0.5 + 0.3 * (t * 1.7).sin();
+                live.level = 0.25 + 0.6 * live.bass;
+            }
+            Sense::GpuTemperature => live.gpu_temperature = Some(60.0 - 22.0 * (t * 0.3).cos()),
+        }
+    }
+}
+
 /// A backend whose devices can be plugged in and pulled out by a test.
 #[derive(Clone, Default)]
 pub struct MockBackend {

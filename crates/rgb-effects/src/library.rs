@@ -13,6 +13,8 @@ const BUILT_IN: &[&str] = &[
     include_str!("../../../assets/effects/wave.rexf"),
     include_str!("../../../assets/effects/sequence.rexf"),
     include_str!("../../../assets/effects/ember.rexf"),
+    include_str!("../../../assets/effects/music.rexf"),
+    include_str!("../../../assets/effects/gpu-temperature.rexf"),
 ];
 
 #[derive(Debug, Clone)]

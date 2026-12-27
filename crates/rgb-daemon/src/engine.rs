@@ -16,6 +16,8 @@ pub struct Environment {
     pub backends: Vec<Box<dyn Backend>>,
     /// Names other lighting software that is running.
     pub conflicts: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    /// Starts following sound or a temperature. Called only while an effect needs it.
+    pub sensors: Box<dyn Fn(Sense) -> Box<dyn Sensor> + Send + Sync>,
     /// Adds or removes the login entry.
     pub start_at_login: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
 }
@@ -69,6 +71,9 @@ struct State {
     library: Library,
     clock: Clock,
     player: Option<Player>,
+    /// Open only while a lit device shows an effect that follows them.
+    sensors: Vec<(Sense, Box<dyn Sensor>)>,
+    live: Option<Live>,
     devices: BTreeMap<String, Device>,
     conflicts: Vec<String>,
     conflicts_at: Instant,
@@ -158,6 +163,8 @@ impl Engine {
             config,
             library,
             player: None,
+            sensors: Vec::new(),
+            live: None,
             devices: BTreeMap::new(),
             conflicts: Vec::new(),
             conflicts_at: now,
@@ -215,6 +222,8 @@ impl Engine {
         self.shared.log.info("the system is going to sleep");
         let mut state = self.shared.lock();
         state.suspended = true;
+        state.sensors.clear();
+        state.live = None;
         let State { devices, config, .. } = &mut *state;
         for (id, device) in devices.iter_mut().filter(|(_, d)| d.is_running()) {
             let own = config.devices.get(id).and_then(|p| p.sleep);
@@ -243,6 +252,7 @@ impl Engine {
             if std::mem::replace(&mut state.stopping, true) {
                 return;
             }
+            state.sensors.clear();
             let State { devices, config, .. } = &mut *state;
             for (id, device) in devices {
                 let (prefs, all) = (config.devices.get(id), &config.settings.lifecycle);
@@ -308,6 +318,7 @@ impl State {
     fn draw(&mut self, now: Instant) -> Option<Duration> {
         let time = self.clock.time(now);
         let player = self.player.as_mut()?;
+        player.set_live(self.live.as_ref());
         player.set_time(time);
         let mut moving = self.clock.is_running() && player.moves_after(time);
         let mut fastest = 0f32;
@@ -380,6 +391,7 @@ impl State {
             devices: devices.collect(),
             conflicts: self.conflicts.clone(),
             scanning: self.scanning,
+            live: self.live.clone(),
             notice: self.notice.clone(),
         }
     }
@@ -399,6 +411,7 @@ impl Shared {
         let mut state = self.lock();
         while !state.stopping {
             let now = Instant::now();
+            self.follow(&mut state);
             match state.draw(now) {
                 Some(period) => {
                     // Deadlines are absolute, so the time a frame takes does not add up.
@@ -413,6 +426,28 @@ impl Shared {
                 None => state = self.changed.wait(state).unwrap_or_else(|e| e.into_inner()),
             }
         }
+    }
+
+    /// Reads what the effect follows. Nothing is listened to unless a device shows it.
+    fn follow(&self, state: &mut State) {
+        let lit = state.clock.is_running()
+            && state.devices.values().any(|d| d.state == DeviceState::Active);
+        let wanted = state.player.as_ref().filter(|_| lit).map_or(&[][..], |p| p.senses());
+        state.sensors.retain(|(sense, _)| wanted.contains(sense));
+        for sense in wanted {
+            if !state.sensors.iter().any(|(s, _)| s == sense) {
+                state.sensors.push((*sense, (self.environment.sensors)(*sense)));
+            }
+        }
+        let live = (!state.sensors.is_empty()).then(|| {
+            let mut live = Live::default();
+            state.sensors.iter_mut().for_each(|(_, sensor)| sensor.read(&mut live));
+            live
+        });
+        if live.is_some() != state.live.is_some() {
+            state.touch();
+        }
+        state.live = live;
     }
 
     fn keep_house(self: &Arc<Self>, inbox: &Receiver<Task>) {

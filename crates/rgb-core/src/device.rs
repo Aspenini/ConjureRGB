@@ -110,6 +110,9 @@ pub enum ExitAction {
     /// Hand lighting back to the device's own firmware.
     Release,
     KeepLast,
+    /// A rainbow along the LEDs that does not move, for devices whose maker's software shows one
+    /// by default and that have no lighting of their own to return to.
+    Rainbow,
     RestorePrevious,
     StaticColor {
         color: Rgb,
@@ -123,6 +126,7 @@ pub enum ExitKind {
     TurnOff,
     Release,
     KeepLast,
+    Rainbow,
     RestorePrevious,
     StaticColor,
 }
@@ -133,6 +137,7 @@ impl ExitKind {
             ExitKind::TurnOff => "Turn off",
             ExitKind::Release => "Release control",
             ExitKind::KeepLast => "Keep last color",
+            ExitKind::Rainbow => "Still rainbow",
             ExitKind::RestorePrevious => "Restore previous lighting",
             ExitKind::StaticColor => "Set a color",
         }
@@ -145,14 +150,21 @@ impl ExitAction {
             ExitAction::TurnOff => ExitKind::TurnOff,
             ExitAction::Release => ExitKind::Release,
             ExitAction::KeepLast => ExitKind::KeepLast,
+            ExitAction::Rainbow => ExitKind::Rainbow,
             ExitAction::RestorePrevious => ExitKind::RestorePrevious,
             ExitAction::StaticColor { .. } => ExitKind::StaticColor,
         }
     }
 
-    /// This action if the driver supports it, otherwise the closest thing every driver can do.
+    /// This action if the driver supports it, otherwise the closest thing it can do.
     pub fn supported_by(self, kinds: &[ExitKind]) -> ExitAction {
-        if kinds.contains(&self.kind()) { self } else { ExitAction::KeepLast }
+        if kinds.contains(&self.kind()) {
+            self
+        } else if self == ExitAction::Release && kinds.contains(&ExitKind::Rainbow) {
+            ExitAction::Rainbow
+        } else {
+            ExitAction::KeepLast
+        }
     }
 }
 

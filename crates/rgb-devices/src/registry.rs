@@ -209,7 +209,12 @@ pub static REGISTRY: &[Entry] = &[
              it on; until then only the logo is lit.",
         ),
         zones: asus_neo_zones,
-        exit_actions: &[ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor],
+        exit_actions: &[
+            ExitKind::Rainbow,
+            ExitKind::TurnOff,
+            ExitKind::KeepLast,
+            ExitKind::StaticColor,
+        ],
         max_fps: 15.0,
     },
     Entry {

@@ -67,7 +67,10 @@ impl<B: I2c> Control for GamingTrio<B> {
             ExitAction::TurnOff => self.apply(&[], &[]),
             ExitAction::StaticColor { color } => self.apply(&[color; LEDS], &[LEDS]),
             // How to hand the lights back to the card's own effect is not known.
-            ExitAction::KeepLast | ExitAction::Release | ExitAction::RestorePrevious => Ok(()),
+            ExitAction::KeepLast
+            | ExitAction::Rainbow
+            | ExitAction::Release
+            | ExitAction::RestorePrevious => Ok(()),
         }
     }
 }

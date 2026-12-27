@@ -86,6 +86,7 @@ fn action(
                 ExitKind::TurnOff => ExitAction::TurnOff,
                 ExitKind::Release => ExitAction::Release,
                 ExitKind::KeepLast => ExitAction::KeepLast,
+                ExitKind::Rainbow => ExitAction::Rainbow,
                 ExitKind::RestorePrevious => ExitAction::RestorePrevious,
                 ExitKind::StaticColor => ExitAction::StaticColor { color: Rgb::WHITE },
             });

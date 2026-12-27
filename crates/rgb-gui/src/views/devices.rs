@@ -348,11 +348,13 @@ fn zone(s: &State, k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
         .build(k);
     let controls = row().gap(12.0).center_y().children(reverse).child(switch);
     let note = match count {
+        0 if !prefs.enabled => "Off. Turn it on to set how many LEDs are plugged in.".into(),
         0 => "Not used. Set how many LEDs are plugged in to light them.".into(),
         1 => "1 LED".into(),
         _ => format!("{count} LEDs"),
     };
-    let length = z.resizable_to.map(|most| length(s, k, d, z, count, most));
+    let length =
+        z.resizable_to.filter(|_| prefs.enabled).map(|most| length(s, k, d, z, count, most));
     col()
         .key(format!("zone-row-{}", z.id))
         .w_full()

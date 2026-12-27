@@ -7,8 +7,10 @@ is part of this repository, apart from the libraries listed at the end.
 | --- | --- | --- |
 | [OpenRGB](https://gitlab.com/CalcProgrammer1/OpenRGB) | GPL-2.0-or-later | Facts about protocols: identifiers, registers, the order of commands |
 | [libratbag](https://github.com/libratbag/libratbag) | MIT | Meaning of HID++ feature `8070`, above all its persistence byte |
-| OpenRGB [issue 6046](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6046) and [merge request 3726](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3726), with the author's [notes](https://github.com/valer23/OpenRGB/blob/883e3131957c5818c06c40144a16f1bed37b7b27/RGB-investigation/ASUS-1CD2-protocol.md) | Recordings: none stated. Code: GPL-2.0-or-later | Facts about the [ASUS controller](../hardware/asus-aura.md) `0B05:1CD2`, which has no driver here |
+| OpenRGB [issue 6046](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6046) and [merge request 3726](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3726), with the author's [notes](https://github.com/valer23/OpenRGB/blob/883e3131957c5818c06c40144a16f1bed37b7b27/RGB-investigation/ASUS-1CD2-protocol.md) | Recordings: none stated. Code: GPL-2.0-or-later | Facts about the [ASUS controller](../hardware/asus-aura.md) `0B05:1CD2` |
 | [NVAPI](https://github.com/NVIDIA/nvapi) | MIT | Layout of `NV_I2C_INFO_V3`, functions for finding cards |
+| [NVML](https://docs.nvidia.com/deploy/nvml-api/) | Published documentation | Reading the temperature of a graphics card |
+| [WASAPI](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) | Published documentation | Following the sound the PC plays |
 | [HID Usage Tables](https://www.usb.org/hid) | Published specification | LampArray |
 | SignalRGB, an installed copy, read only | Proprietary | Facts: the MSI cards' per-LED registers, timing and colors of "Neon Shift" |
 | [Rune](https://github.com/anomalyco/rune) | MIT | The window |

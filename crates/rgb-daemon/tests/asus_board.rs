@@ -7,6 +7,7 @@ use rgb_core::config::{DevicePrefs, ZonePrefs};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_daemon::{Engine, Environment, StopReason};
+use rgb_devices::mock::MockSensor;
 use rgb_devices::registry::{HidId, find_hid};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -103,6 +104,7 @@ fn start(name: &str, bus: &Bus) -> Engine {
         paths: Paths { config: dir.clone(), data: dir, instance: None },
         backends: vec![Box::new(bus.clone())],
         conflicts: Box::new(Vec::new),
+        sensors: Box::new(|sense| Box::new(MockSensor::new(sense))),
         start_at_login: Box::new(|_| Ok(())),
     });
     wait("the first scan", || !status(&engine).scanning);

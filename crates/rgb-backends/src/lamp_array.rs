@@ -78,7 +78,9 @@ impl<L: Lamps> Control for LampArray<L> {
             ExitAction::Release => return self.io.set_autonomous(true),
             ExitAction::TurnOff => Rgb::BLACK,
             ExitAction::StaticColor { color } => color,
-            ExitAction::KeepLast | ExitAction::RestorePrevious => return Ok(()),
+            ExitAction::KeepLast | ExitAction::Rainbow | ExitAction::RestorePrevious => {
+                return Ok(());
+            }
         };
         self.io.set_range(0, self.count as u32 - 1, color, true)
     }

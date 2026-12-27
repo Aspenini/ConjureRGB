@@ -4,15 +4,34 @@ use rgb_core::config::{Config, DevicePrefs, WakeAction, ZonePrefs};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_daemon::{Engine, Environment, StopReason};
-use rgb_devices::mock::{MockBackend, MockDevice};
+use rgb_devices::mock::{MockBackend, MockDevice, MockSensor};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const GPU: &str = "mock:gpu";
 const BOARD: &str = "mock:motherboard";
 const MOUSE: &str = "mock:mouse";
 
+/// A simulated sensor that knows whether it is in use.
+struct Counted(MockSensor, Arc<AtomicUsize>);
+
+impl Sensor for Counted {
+    fn read(&mut self, live: &mut Live) {
+        self.0.read(live);
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.1.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 struct Rig {
     engine: Engine,
+    /// Sensors in use.
+    sensors: Arc<AtomicUsize>,
     backend: MockBackend,
     paths: Paths,
 }
@@ -27,13 +46,19 @@ impl Rig {
     }
 
     fn at(paths: Paths, backend: MockBackend) -> Self {
+        let sensors = Arc::new(AtomicUsize::new(0));
+        let count = sensors.clone();
         let engine = Engine::start(Environment {
             paths: paths.clone(),
             backends: vec![Box::new(backend.clone())],
             conflicts: Box::new(Vec::new),
+            sensors: Box::new(move |sense| {
+                count.fetch_add(1, Ordering::SeqCst);
+                Box::new(Counted(MockSensor::new(sense), count.clone()))
+            }),
             start_at_login: Box::new(|_| Ok(())),
         });
-        let rig = Rig { engine, backend, paths };
+        let rig = Rig { engine, sensors, backend, paths };
         rig.until("the first scan", |s| !s.scanning);
         rig
     }
@@ -344,4 +369,62 @@ fn one_led_can_be_lit_alone_to_count_them() {
     assert_eq!(show("argb-2", 7), Response::Ok);
     rig.set_enabled(BOARD, false);
     assert_eq!(device(&rig.status(), BOARD).only, None);
+}
+
+#[test]
+fn sound_is_followed_only_while_a_lit_device_shows_it() {
+    let rig = Rig::new("sound");
+    let open = |count| wait("sensors", || rig.sensors.load(Ordering::SeqCst) == count);
+    rig.lighting(effect("music"));
+    std::thread::sleep(Duration::from_millis(50));
+    open(0);
+    assert_eq!(rig.status().live, None, "nothing is on");
+
+    rig.enable(GPU);
+    open(1);
+    let sum = |frame: &[Rgb]| frame.iter().map(|c| u32::from(c.r) + u32::from(c.g)).sum::<u32>();
+    let (mut least, mut most) = (u32::MAX, 0);
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_millis(1200) {
+        let now = sum(&rig.mock(GPU).record().last);
+        (least, most) = (least.min(now), most.max(now));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(most > least * 3, "the beat shows: {least} to {most}");
+    assert!(rig.status().live.is_some());
+
+    let paused = |on| LightingChange { paused: Some(on), ..Default::default() };
+    rig.lighting(paused(true));
+    open(0);
+    rig.lighting(paused(false));
+    open(1);
+    rig.lighting(effect("gpu-temperature"));
+    rig.until("a temperature", |s| {
+        s.live.as_ref().is_some_and(|l| l.gpu_temperature.is_some() && l.bass == 0.0)
+    });
+    open(1);
+    rig.lighting(effect("static"));
+    open(0);
+    assert_eq!(rig.until("no readings", |s| s.live.is_none()).live, None);
+
+    rig.lighting(effect("music"));
+    open(1);
+    rig.set_enabled(GPU, false);
+    open(0);
+    rig.enable(GPU);
+    open(1);
+    rig.engine.suspend();
+    open(0);
+    rig.engine.resume();
+    open(1);
+    rig.engine.stop(StopReason::Exit);
+    open(0);
+}
+
+#[test]
+fn releasing_a_device_that_cannot_be_released() {
+    let kinds = [ExitKind::Rainbow, ExitKind::TurnOff, ExitKind::KeepLast];
+    assert_eq!(ExitAction::Release.supported_by(&kinds), ExitAction::Rainbow);
+    assert_eq!(ExitAction::Release.supported_by(&kinds[1..]), ExitAction::KeepLast);
+    assert_eq!(ExitAction::Rainbow.supported_by(&kinds[1..]), ExitAction::KeepLast);
 }

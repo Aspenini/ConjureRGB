@@ -5,10 +5,12 @@
 
 mod clock;
 mod library;
+mod live;
 mod player;
 mod render;
 
 pub use clock::Clock;
 pub use library::{Effect, Library};
+pub use live::{is_live, senses};
 pub use player::Player;
 pub use render::{Correction, Layout};

@@ -24,6 +24,10 @@ A third recording was made for this project on a board of that model, with contr
 and ASUS's AURA Service 3.11.12. It has two starts of the software with the controller's answers, and
 7,956 color reports. The lights attached to the ARGB headers visibly followed ASUS's software.
 
+A fourth recording, of the same board, shows a start and then the effects *Smart* and *Starry Night*, music
+sync and the reset to defaults in ASUS's software. After the start it has color reports only, up to about
+13 updates a second. So the software draws these effects itself, the default one included.
+
 | Offset | Meaning |
 | --- | --- |
 | 0 | Report id `41` |
@@ -39,7 +43,7 @@ and ASUS's AURA Service 3.11.12. It has two starts of the software with the cont
 
 ### Confirmed
 
-- Every color report in the three recordings fits this layout, with zero in all other bytes.
+- Every color report in the four recordings fits this layout, with zero in all other bytes.
 - The first LED and the number of LEDs: a rainbow continues without a break from one report to the next.
 - Green, red, blue: seen on the logo with this driver, and in the recording for each color that was
   chosen.
@@ -98,7 +102,10 @@ is byte for byte in the third recording.
 - Reports are 3 ms apart, as in ASUS's software. With all headers in use, that allows about 12 updates a
   second.
 - If the engine quits while the driver is still starting, the chosen ending reaches only the logo.
-- *Release* is not offered, as no command for it is known. Whether turning the PC off brings back the
+- *Release* is not offered, as no command for it is known. Instead there is a *still rainbow*: one moment of
+  the rainbow that ASUS's software moves along the LEDs by default, with the colors repeating every 22 LEDs
+  as in the fourth recording. It cannot move once the engine has ended. It has not been seen on a real board
+  yet. Whether turning the PC off brings back the
   board's own lighting has not been checked.
 - Left out on purpose: `23` and `28`, which write settings and are not needed, and all commands that only
   read, apart from `03`.
@@ -106,7 +113,8 @@ is byte for byte in the third recording.
 ## What is not supported
 
 - **Other boards.** They share the controller, but may use its outputs differently.
-- **Giving the lights back** to the board's own effect. No command for it is known.
+- **Giving the lights back** to the board's own effect. No command for it is known. ASUS's software sent
+  nothing when its service was stopped, and only colors when it was reset to defaults.
 - **Gen2 devices** that need byte 5 set. None was available to test.
 
 ## The documented controllers
@@ -125,6 +133,6 @@ available to test.
   for the logo
 - Second owner: [OpenRGB issue 6046](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6046),
   with both recordings
-- The third recording is not published, as the answers contain what may be serial numbers
+- The third and fourth recordings are not published, as the answers contain what may be serial numbers
 - [OpenRGB merge request 3810](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3810), a
   draft. It disagrees with the recordings on the order of colors and the address of the logo

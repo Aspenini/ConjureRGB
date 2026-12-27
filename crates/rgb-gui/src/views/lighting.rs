@@ -3,6 +3,7 @@ use crate::icons;
 use crate::state::{ColorTarget, State};
 use crate::theme::{PAGE, stage};
 use rexf::{ParameterKind, Value};
+use rgb_core::Sense;
 use rgb_core::ipc::{EffectEntry, LightingChange};
 use rune::{Color, Cx, El, FileDialogOptions, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
@@ -230,8 +231,14 @@ fn controls(s: &State, k: &Kit) -> El {
         .child(slider(k, "speed", "Speed", speed_text, speed, false))
         .child(setting(k, "Play backwards", None, reverse.build(k)));
 
-    let parameters = s.current().map(|e| e.document.parameters.as_slice()).unwrap_or_default();
-    let own = (!parameters.is_empty()).then(|| {
+    let document = s.current().map(|e| &e.document);
+    // What a reading sets is not for people to set.
+    let parameters: Vec<_> = document
+        .into_iter()
+        .flat_map(|d| d.parameters.iter().filter(|p| !rgb_effects::is_live(d, &p.id)))
+        .collect();
+    let follows = document.and_then(|d| following(s, d));
+    let own = (!parameters.is_empty() || follows.is_some()).then(|| {
         let reset = s.is_customized().then(|| {
             Button::new("Reset")
                 .variant(ButtonVariant::GhostMuted)
@@ -250,7 +257,8 @@ fn controls(s: &State, k: &Kit) -> El {
                     .child(heading(k, "This effect"))
                     .children(reset),
             )
-            .children(parameters.iter().map(|p| parameter(s, k, p)))
+            .children(follows.map(|f| muted(k, f).key("following")))
+            .children(parameters.into_iter().map(|p| parameter(s, k, p)))
     });
     col()
         .w_full()
@@ -259,6 +267,26 @@ fn controls(s: &State, k: &Kit) -> El {
         .gap(28.0)
         .children(own)
         .child(col().w_full().gap(18.0).child(heading(k, "All effects")).child(general))
+}
+
+/// What the effect follows and how that is going, for effects that follow anything.
+fn following(s: &State, document: &rexf::Document) -> Option<String> {
+    let sense = *rgb_effects::senses(document).first()?;
+    let live = match &s.status.live {
+        Some(live) => live,
+        None if s.status.lighting.paused => return Some("Paused.".into()),
+        None => return Some("Turn on a device to see it move.".into()),
+    };
+    if let Some(problem) = &live.problem {
+        return Some(problem.clone());
+    }
+    Some(match (sense, live.gpu_temperature) {
+        (Sense::Sound, _) => {
+            "Listening to what this PC plays, not to a microphone. Nothing is recorded.".into()
+        }
+        (Sense::GpuTemperature, Some(now)) => format!("The graphics card is at {now:.0} °C."),
+        (Sense::GpuTemperature, None) => "Reading the graphics card's temperature.".into(),
+    })
 }
 
 pub fn percent(v: f64) -> String {

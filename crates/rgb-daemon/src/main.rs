@@ -24,10 +24,10 @@ fn main() {
 #[cfg(windows)]
 mod windows {
     use rgb_core::ipc::{self, LightingChange, Request, Response};
-    use rgb_core::{Backend, LogLevel, Logger, Paths};
+    use rgb_core::{Backend, LogLevel, Logger, Paths, Sense, Sensor};
     use rgb_daemon::{Engine, Environment, StopReason};
     use rgb_platform_windows::pipe::{BindError, Server};
-    use rgb_platform_windows::{launch_sibling, shell, system};
+    use rgb_platform_windows::{launch_sibling, sensors, shell, system};
     use std::fs::File;
     use std::io::BufReader;
     use std::sync::Arc;
@@ -55,11 +55,17 @@ mod windows {
         } else {
             rgb_backends::all()
         };
+        let sensors: Box<dyn Fn(Sense) -> Box<dyn Sensor> + Send + Sync> = if simulate {
+            Box::new(|sense| Box::new(rgb_devices::mock::MockSensor::new(sense)))
+        } else {
+            Box::new(sensors::open)
+        };
         let isolated = paths.instance.is_some();
         let engine = Arc::new(Engine::start(Environment {
             paths,
             backends,
             conflicts: Box::new(system::lighting_conflicts),
+            sensors,
             start_at_login: Box::new(move |on| {
                 if isolated {
                     return Err("this instance uses its own folder".into());

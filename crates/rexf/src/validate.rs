@@ -253,6 +253,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
+        doc.extensions.values().for_each(|data| self.mentioned(data));
         for (i, p) in doc.parameters.iter().enumerate() {
             if !self.used.contains(p.id.as_str()) {
                 self.push(
@@ -261,6 +262,20 @@ impl<'a> Checker<'a> {
                     format!("`{}` is never used", p.id),
                 );
             }
+        }
+    }
+
+    /// Finds `{ "param": id }` in an extension's data, whatever the extension is.
+    fn mentioned(&mut self, data: &'a serde_json::Value) {
+        match data {
+            serde_json::Value::Object(members) => {
+                if let Some(id) = members.get("param").and_then(|id| id.as_str()) {
+                    self.used.insert(id);
+                }
+                members.values().for_each(|v| self.mentioned(v));
+            }
+            serde_json::Value::Array(items) => items.iter().for_each(|v| self.mentioned(v)),
+            _ => {}
         }
     }
 

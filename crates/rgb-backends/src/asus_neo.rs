@@ -214,6 +214,31 @@ impl<P: Port> Board<P> {
         }
         Ok(())
     }
+
+    /// A still of the rainbow that ASUS's software moves along the LEDs by default, in which the
+    /// colors repeat every 22 LEDs.
+    fn show_rainbow(&mut self) -> Result<(), DeviceError> {
+        const REPEAT: usize = 22;
+        // Starts at blue, so that a logo of one color is not red.
+        let colors: [Rgb; LEDS] =
+            std::array::from_fn(|i| hue(240.0 + (i * 360) as f32 / REPEAT as f32));
+        self.show_logo(colors[0])?;
+        for header in HEADERS {
+            let attached = self.strips[header as usize].attached;
+            self.show_header(header, &colors[..attached])?;
+        }
+        Ok(())
+    }
+}
+
+/// The full color at an angle on the color wheel.
+fn hue(degrees: f32) -> Rgb {
+    // How close the angle is to where a channel is strongest, going around either way.
+    let part = |strongest: f32| {
+        let away = (degrees - strongest).rem_euclid(360.0);
+        ((2.0 - away.min(360.0 - away) / 60.0).clamp(0.0, 1.0) * 255.0).round() as u8
+    };
+    Rgb::new(part(0.0), part(120.0), part(240.0))
 }
 
 impl<P: Port> Control for Board<P> {
@@ -235,6 +260,7 @@ impl<P: Port> Control for Board<P> {
         match action {
             ExitAction::TurnOff => self.fill(Rgb::BLACK),
             ExitAction::StaticColor { color } => self.fill(color),
+            ExitAction::Rainbow => self.show_rainbow(),
             // How to hand the lights back to the board's own effect is not known.
             ExitAction::KeepLast | ExitAction::Release | ExitAction::RestorePrevious => Ok(()),
         }
@@ -467,6 +493,36 @@ mod tests {
         for nothing in [ExitAction::KeepLast, ExitAction::Release, ExitAction::RestorePrevious] {
             assert_eq!(end(nothing), ([255, 0, 0], [255, 0, 0], 0));
         }
+    }
+
+    #[test]
+    fn the_still_rainbow_is_the_one_asus_moves() {
+        // Colors next to each other in the recording of the software's default.
+        for (degrees, seen) in [(0.0, "#ff0000"), (60.0, "#ffff00"), (120.0, "#00ff00")] {
+            assert_eq!(hue(degrees).to_string(), seen);
+        }
+        for (degrees, seen) in [(180.0, "#00ffff"), (240.0, "#0000ff"), (300.0, "#ff00ff")] {
+            assert_eq!(hue(degrees).to_string(), seen);
+        }
+        let recorded =
+            ["#9aff00", "#55ff00", "#0fff00", "#00ff36", "#00ff7c", "#00ffc2", "#00f7ff"];
+        for (i, seen) in recorded.iter().enumerate() {
+            let (ours, seen) = (hue(83.8 + i as f32 * 360.0 / 22.0), seen.parse::<Rgb>().unwrap());
+            for (a, b) in [(ours.r, seen.r), (ours.g, seen.g), (ours.b, seen.b)] {
+                assert!(a.abs_diff(b) <= 2, "LED {i}: {ours} is not {seen}");
+            }
+        }
+
+        let board = Simulated::new();
+        let mut control = board.open().unwrap();
+        control.apply(&[RED; 20], &[1, 12, 0, 7]).unwrap();
+        control.finish(ExitAction::Rainbow).unwrap();
+        let c = board.get();
+        assert_eq!(c.logo, [[0, 0, 255]; 2]);
+        assert_eq!(c.headers[0][..7], c.headers[2][..7]);
+        assert!(c.headers[0][..12].windows(2).all(|w| w[0] != w[1] && w[0] != DARK));
+        assert!(c.headers[0][12..].iter().chain(&c.headers[2][7..]).all(|led| *led == DARK));
+        assert!(c.headers[1].iter().all(|led| *led == UNTOUCHED), "nothing is attached there");
     }
 
     #[test]

@@ -37,9 +37,10 @@ exact model. Until then its registry entry says `Experimental`.
 | `logitech-color-leds` | yes | yes | yes | yes | no |
 | `msi-blackwell` | yes | no | yes | yes | no |
 | `hid-lamp-array` | yes | yes | yes | yes | no |
-| `asus-neo` | yes | no | yes | yes | no |
+| `asus-neo` | yes | no, see below | yes | yes | no |
 
-*Release* hands the lights back to the device's own firmware. *Restore previous* is offered by no
+*Release* hands the lights back to the device's own firmware. `asus-neo` cannot do that and offers a
+*still rainbow* instead, which it also shows where *Release* is chosen for all devices. *Restore previous* is offered by no
 driver, because none of these protocols can read back what was shown before.
 
 Memory without LEDs, such as Corsair Vengeance LPX, has nothing to control. RGB memory would need

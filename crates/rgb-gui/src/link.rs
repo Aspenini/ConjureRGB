@@ -10,6 +10,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(250);
+/// While an effect follows sound or a temperature, so that the preview can too.
+const POLL_LIVE: Duration = Duration::from_millis(40);
 const RECONNECT: Duration = Duration::from_millis(1000);
 
 pub enum Message {
@@ -40,7 +42,7 @@ impl Link {
         let _ = std::thread::Builder::new()
             .name("engine link".into())
             .stack_size(512 * 1024)
-            .spawn(move || Worker { app, seen: 0, effects: None }.run(&inbox));
+            .spawn(move || Worker { app, seen: 0, effects: None, live: false }.run(&inbox));
         Link(sender)
     }
 
@@ -62,6 +64,8 @@ struct Worker {
     seen: u64,
     /// Revision of the effect list the window has.
     effects: Option<u64>,
+    /// Whether the engine follows something.
+    live: bool,
 }
 
 impl Worker {
@@ -110,7 +114,9 @@ impl Worker {
             }
             if let Some(connected) = client.as_mut() {
                 match self.refresh(connected) {
-                    Ok(()) => next = Instant::now() + POLL,
+                    Ok(()) => {
+                        next = Instant::now() + if self.live { POLL_LIVE } else { POLL };
+                    }
                     Err(_) => {
                         client = None;
                         next = Instant::now() + RECONNECT;
@@ -151,6 +157,7 @@ impl Worker {
             self.effects = Some(status.effects_revision);
             self.tell(News::Effects(effects));
         }
+        self.live = status.live.is_some();
         self.tell(News::Status { status, seen: self.seen });
         Ok(())
     }

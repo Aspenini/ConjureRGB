@@ -143,7 +143,9 @@ impl<R: Reports> Control for ColorLeds<R> {
             ExitAction::Release => return self.ask(SET_SOFTWARE_CONTROL, &[0, 0]).map(drop),
             ExitAction::TurnOff => Rgb::BLACK,
             ExitAction::StaticColor { color } => color,
-            ExitAction::KeepLast | ExitAction::RestorePrevious => return Ok(()),
+            ExitAction::KeepLast | ExitAction::Rainbow | ExitAction::RestorePrevious => {
+                return Ok(());
+            }
         };
         // This is the last chance to be right, so failures count from here.
         self.failures = TOLERATED;

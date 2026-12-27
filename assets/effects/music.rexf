@@ -1,0 +1,165 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Music",
+    "id": "org.conjurergb.music",
+    "description": "Follows the sound this PC plays.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "sound",
+      "motion"
+    ]
+  },
+  "duration": 24,
+  "parameters": [
+    {
+      "id": "colors",
+      "label": "Colors",
+      "type": "palette",
+      "minStops": 1,
+      "maxStops": 12,
+      "default": [
+        "#ff1f6d",
+        "#7a2bff",
+        "#00c8ff"
+      ]
+    },
+    {
+      "id": "style",
+      "label": "Style",
+      "type": "choice",
+      "options": [
+        {
+          "id": "pulse",
+          "label": "Pulse",
+          "value": 0
+        },
+        {
+          "id": "meter",
+          "label": "Meter",
+          "value": 1
+        }
+      ],
+      "default": "pulse"
+    },
+    {
+      "id": "level",
+      "label": "Loudness",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.7
+    },
+    {
+      "id": "bass",
+      "label": "Bass",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.8
+    },
+    {
+      "id": "treble",
+      "label": "Treble",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0
+    }
+  ],
+  "layers": [
+    {
+      "type": "gradient",
+      "palette": {
+        "stops": {
+          "param": "colors"
+        },
+        "interpolation": "oklab"
+      },
+      "frequency": 0.6,
+      "phase": {
+        "keyframes": [
+          {
+            "at": 0,
+            "value": 0
+          },
+          {
+            "at": 1,
+            "value": 1
+          }
+        ]
+      }
+    },
+    {
+      "type": "solid",
+      "name": "High notes",
+      "color": "#ffffff",
+      "blend": "screen",
+      "opacity": {
+        "param": "treble",
+        "scale": 0.3
+      }
+    },
+    {
+      "type": "solid",
+      "name": "Pulse",
+      "visible": {
+        "param": "style",
+        "scale": -1,
+        "offset": 1
+      },
+      "color": "#000000",
+      "opacity": {
+        "param": "bass",
+        "scale": -0.88,
+        "offset": 0.88
+      }
+    },
+    {
+      "type": "gradient",
+      "name": "Meter",
+      "visible": {
+        "param": "style"
+      },
+      "blend": "multiply",
+      "shape": "radial",
+      "palette": {
+        "stops": [
+          "#ffffff",
+          "#000000"
+        ],
+        "wrap": "clamp"
+      },
+      "frequency": 3.3333,
+      "phase": {
+        "param": "level",
+        "scale": 4.3333,
+        "offset": -1
+      }
+    }
+  ],
+  "extensionsUsed": [
+    "CONJURE_live"
+  ],
+  "extensions": {
+    "CONJURE_live": {
+      "parameters": {
+        "level": {
+          "input": "sound.level"
+        },
+        "bass": {
+          "input": "sound.bass"
+        },
+        "treble": {
+          "input": "sound.treble"
+        }
+      }
+    }
+  }
+}

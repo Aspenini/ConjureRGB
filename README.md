@@ -4,6 +4,8 @@ RGB lighting control for Windows 11, written entirely in Rust. It works offline,
 sends nothing anywhere.
 
 Effects are plain `.rexf` files, an open format specified in [`spec/rexf`](spec/rexf/SPECIFICATION.md).
+Two of the built-in ones follow more than time: *Music* the sound the PC plays, and *GPU Temperature* an
+NVIDIA card's temperature. Any effect can, with a small [extension](spec/rexf/extensions/CONJURE_live.md).
 
 ## What it controls today
 
@@ -39,6 +41,10 @@ Settings are kept in `%APPDATA%\ConjureRGB\config.json`, imported effects in
 What a device does when the engine quits, the PC shuts down or it sleeps is set per device, from
 what its driver can really do. If the engine crashes or is ended from Task Manager, the lights keep
 whatever they last showed.
+
+The engine follows sound only while an effect that needs it is playing on a device that is on. It uses
+what goes to the speakers or headphones and never a microphone. It turns that into a few loudness values
+at once, and stores or sends none of it.
 
 ## What it costs
 
@@ -77,7 +83,7 @@ Build the window with `--features scenes` for snapshots: `ConjureRGB --snap out.
 | `rgb-devices` | The registry of known hardware IDs, and simulated devices |
 | `rgb-effects` | Effect library, clock, and mapping colors onto LEDs |
 | `rgb-backends` | Drivers: protocols, and Windows access to HID and NVIDIA's I²C bus |
-| `rgb-platform-windows` | Named pipe, tray icon, power events, start at sign-in |
+| `rgb-platform-windows` | Named pipe, tray icon, power events, start at sign-in, sound and temperature |
 | `rgb-daemon` | `conjured`, the engine |
 | `rgb-cli` | `conjure`, the command line |
 | `rgb-gui` | `ConjureRGB`, the window, made with [Rune](https://github.com/anomalyco/rune) |

@@ -94,6 +94,7 @@ impl Default for State {
                 devices: Vec::new(),
                 conflicts: Vec::new(),
                 scanning: true,
+                live: None,
                 notice: None,
             },
             effects: Vec::new(),
@@ -142,6 +143,12 @@ impl State {
                     && status.effects_revision == self.status.effects_revision;
                 let rate = if status.lighting.paused { 0.0 } else { status.lighting.speed };
                 self.preview.sync(status.time, rate);
+                self.preview.set_live(status.live.clone());
+                let shown = |l: &Option<Live>| {
+                    let l = l.as_ref()?;
+                    Some((l.gpu_temperature.map(f32::round), l.problem.clone()))
+                };
+                let reading = shown(&self.status.live) != shown(&status.live);
                 // The engine ends the search when nobody answers for a while or the device goes
                 // away, and may refuse to start it.
                 let lit = |f: &Finder| {
@@ -153,9 +160,9 @@ impl State {
                     self.say("The LED finder has ended", false, tx);
                 }
                 if same {
-                    // Only the clock and the write counters moved.
+                    // Only the clock, the write counters and the readings moved.
                     self.status = *status;
-                    return ended;
+                    return ended || reading;
                 }
                 let before = std::mem::replace(&mut self.status, *status);
                 if before.settings.appearance != self.status.settings.appearance || !connected {

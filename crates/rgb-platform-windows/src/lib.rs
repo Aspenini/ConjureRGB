@@ -4,8 +4,11 @@
 #![cfg(windows)]
 
 mod client;
+mod nvml;
 pub mod pipe;
+pub mod sensors;
 pub mod shell;
+mod sound;
 pub mod system;
 
 pub use client::{Client, launch_sibling, start_engine};

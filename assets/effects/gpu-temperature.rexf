@@ -1,0 +1,97 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "GPU Temperature",
+    "id": "org.conjurergb.gpu-temperature",
+    "description": "From cool to hot colors as the graphics card warms up.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "temperature"
+    ]
+  },
+  "duration": 10,
+  "parameters": [
+    {
+      "id": "colors",
+      "label": "Colors, cool to hot",
+      "type": "palette",
+      "minStops": 2,
+      "maxStops": 12,
+      "default": [
+        "#0050ff",
+        "#00d890",
+        "#ffc400",
+        "#ff1400"
+      ]
+    },
+    {
+      "id": "cool",
+      "label": "Cool",
+      "type": "number",
+      "min": 20,
+      "max": 70,
+      "step": 1,
+      "unit": "°C",
+      "default": 40
+    },
+    {
+      "id": "hot",
+      "label": "Hot",
+      "type": "number",
+      "min": 50,
+      "max": 100,
+      "step": 1,
+      "unit": "°C",
+      "default": 80
+    },
+    {
+      "id": "heat",
+      "label": "Heat",
+      "type": "number",
+      "min": 0,
+      "max": 1,
+      "default": 0.33
+    }
+  ],
+  "layers": [
+    {
+      "type": "solid",
+      "color": {
+        "palette": {
+          "stops": {
+            "param": "colors"
+          },
+          "interpolation": "oklab",
+          "wrap": "clamp"
+        },
+        "at": {
+          "param": "heat"
+        }
+      }
+    }
+  ],
+  "extensionsUsed": [
+    "CONJURE_live"
+  ],
+  "extensions": {
+    "CONJURE_live": {
+      "parameters": {
+        "heat": {
+          "input": "gpu.temperature",
+          "from": {
+            "param": "cool"
+          },
+          "to": {
+            "param": "hot"
+          }
+        }
+      }
+    }
+  }
+}

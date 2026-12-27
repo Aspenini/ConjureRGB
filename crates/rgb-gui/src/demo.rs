@@ -1,9 +1,9 @@
 //! Made-up states for snapshots and tests. Compiled for tests and the `scenes` feature only.
 
 use crate::state::{ColorTarget, Engine, Page, State};
-use rgb_core::Backend;
 use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
 use rgb_core::ipc::{DeviceState, DeviceStatus, EffectEntry};
+use rgb_core::{Backend, Live};
 use rgb_devices::mock::MockBackend;
 use rgb_effects::Library;
 
@@ -19,6 +19,18 @@ pub const SCENES: &[Scene] = &[
     ("wave", |s| {
         s.status.lighting.effect = "org.conjurergb.wave".into();
         fill(s, Page::Lighting);
+    }),
+    ("music", |s| {
+        s.status.lighting.effect = "org.conjurergb.music".into();
+        fill(s, Page::Lighting);
+        let style = rexf::Value::Text("meter".into());
+        s.set_parameter("style", Some(style));
+        follow(s, Live { level: 0.55, bass: 0.7, treble: 0.2, ..Default::default() });
+    }),
+    ("temperature", |s| {
+        s.status.lighting.effect = "org.conjurergb.gpu-temperature".into();
+        fill(s, Page::Lighting);
+        follow(s, Live { gpu_temperature: Some(66.0), ..Default::default() });
     }),
     ("devices", |s| fill(s, Page::Devices)),
     ("board", |s| {
@@ -50,6 +62,13 @@ pub const SCENES: &[Scene] = &[
         s.engine = Engine::Lost("The engine stopped.".into());
     }),
 ];
+
+/// As if the engine had these readings.
+pub fn follow(s: &mut State, live: Live) {
+    s.preview.set_live(Some(live.clone()));
+    s.status.live = Some(live);
+    s.preview.draw_at(1.2);
+}
 
 /// A connected engine with the simulated devices.
 pub fn fill(s: &mut State, page: Page) {

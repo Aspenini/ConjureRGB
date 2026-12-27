@@ -3,12 +3,12 @@
 //! Each message is one line of JSON. A client sends a [`Request`] and reads one [`Response`].
 
 use crate::config::{DevicePrefs, Settings};
-use crate::{DeviceInfo, config::Lighting};
+use crate::{DeviceInfo, Live, config::Lighting};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -120,6 +120,9 @@ pub struct Status {
     /// Other lighting software that may fight over the same devices.
     pub conflicts: Vec<String>,
     pub scanning: bool,
+    /// What the effect follows, while it follows anything besides time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<Live>,
     /// Something the user should know, such as a repaired settings file.
     pub notice: Option<String>,
 }
