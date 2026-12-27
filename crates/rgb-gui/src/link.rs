@@ -195,6 +195,7 @@ fn replaces(new: &Request, old: &Request) -> bool {
         (Request::SetDevicePrefs { device: n, .. }, Request::SetDevicePrefs { device: o, .. }) => {
             n == o
         }
+        (Request::ShowLed { device: n, .. }, Request::ShowLed { device: o, .. }) => n == o,
         (Request::SetSettings { .. }, Request::SetSettings { .. }) => true,
         _ => false,
     }

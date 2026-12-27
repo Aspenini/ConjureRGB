@@ -1,5 +1,6 @@
 use super::lighting::percent;
 use super::{ask, heading, lifecycle, muted, scroller, setting, slider, strong};
+use crate::finder::Finder;
 use crate::icons;
 use crate::state::{Engine, State};
 use crate::theme::{PAGE, stage};
@@ -216,7 +217,7 @@ fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
     });
     body.children(picture)
         .child(color(k, d))
-        .children((!info.zones.is_empty()).then(|| zones(k, d)))
+        .children((!info.zones.is_empty()).then(|| zones(s, k, d)))
         .child(col().w_full().gap(12.0).child(heading(k, "Behavior")).child(lifecycle::rows(
             s,
             k,
@@ -308,12 +309,12 @@ fn color(k: &Kit, d: &DeviceStatus) -> El {
         ))
 }
 
-fn zones(k: &Kit, d: &DeviceStatus) -> El {
-    let rows = d.info.zones.iter().map(|z| zone(k, d, z));
+fn zones(s: &State, k: &Kit, d: &DeviceStatus) -> El {
+    let rows = d.info.zones.iter().map(|z| zone(s, k, d, z));
     col().w_full().gap(12.0).child(heading(k, "Zones")).children(rows)
 }
 
-fn zone(k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
+fn zone(s: &State, k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
     let prefs = d.prefs.zones.get(&z.id).cloned().unwrap_or_default();
     let change = |f: fn(&mut ZonePrefs, usize)| {
         let (id, zone) = (d.info.id.clone(), z.id.clone());
@@ -346,28 +347,108 @@ fn zone(k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
         .on_toggle(move |s: &mut State| flip(s, 0))
         .build(k);
     let controls = row().gap(12.0).center_y().children(reverse).child(switch);
-    let note = if count == 1 { "1 LED".into() } else { format!("{count} LEDs") };
-    let length = z.resizable_to.map(|max| {
-        let set = change(|p, n| p.leds = Some(n));
-        let control = Slider::new(format!("leds-{}", z.id), count as f32)
-            .range(0.0..=max as f32)
-            .step(1.0)
-            .on_change(move |s: &mut State, v, _| set(s, v.round() as usize));
-        slider(
-            k,
-            &format!("leds-{}", z.id),
-            "LEDs on this header",
-            count.to_string(),
-            control,
-            false,
-        )
-    });
+    let note = match count {
+        0 => "Not used. Set how many LEDs are plugged in to light them.".into(),
+        1 => "1 LED".into(),
+        _ => format!("{count} LEDs"),
+    };
+    let length = z.resizable_to.map(|most| length(s, k, d, z, count, most));
     col()
         .key(format!("zone-row-{}", z.id))
         .w_full()
         .gap(8.0)
         .child(setting(k, &z.name, Some(&note), controls))
         .children(length)
+}
+
+/// The number of LEDs on a header: a slider, buttons for one more or less, and the finder.
+fn length(s: &State, k: &Kit, d: &DeviceStatus, z: &Zone, count: usize, most: usize) -> El {
+    let set = {
+        let (id, zone) = (d.info.id.clone(), z.id.clone());
+        move |s: &mut State, n: usize| s.set_leds(&id, &zone, n)
+    };
+    let step = |sign: &str, name: &str, to: Option<usize>| {
+        let set = set.clone();
+        Button::new(sign)
+            .disabled(to.is_none())
+            .on_press(move |s: &mut State| to.into_iter().for_each(|n| set(s, n)))
+            .build(k)
+            .key(format!("{name}-{}", z.id))
+            .label(format!("One {name} LED on {}", z.name))
+    };
+    let line =
+        row()
+            .w_full()
+            .gap(8.0)
+            .center_y()
+            .child(text("LEDs on this header").font(k.ty.ui).color(k.c.text_base).grow(1.0))
+            .child(step("\u{2212}", "less", count.checked_sub(1)))
+            .child(el().w(36.0).center().a11y_hidden().child(
+                text(count.to_string()).font(k.ty.ui.features("'tnum' 1")).color(k.c.text_base),
+            ))
+            .child(step("+", "more", Some(count + 1).filter(|n| *n <= most)));
+    let slider = Slider::new(format!("leds-{}", z.id), count as f32)
+        .range(0.0..=most as f32)
+        .step(1.0)
+        .label(format!("LEDs on {}", z.name))
+        .hide_label()
+        .value_text(count.to_string())
+        .on_change(move |s: &mut State, v, _| set(s, v.round() as usize))
+        .fill()
+        .build(k);
+    let mine = |f: &&Finder| f.device == d.info.id && f.zone == z.id;
+    let search = match s.finder.as_ref().filter(mine) {
+        Some(f) => finder(k, f),
+        None => {
+            let (id, zone, on) = (d.info.id.clone(), z.id.clone(), d.state == DeviceState::Active);
+            let start = Button::new("Find the last LED")
+                .disabled(!on)
+                .on_press(move |s: &mut State| s.find_leds(&id, &zone, most))
+                .build(k)
+                .key(format!("find-{}", z.id));
+            let hint = (!on).then(|| muted(k, "Turn this device on to use it."));
+            row().gap(12.0).center_y().child(start).children(hint)
+        }
+    };
+    col().w_full().gap(8.0).child(line).child(slider).child(search)
+}
+
+fn finder(k: &Kit, f: &Finder) -> El {
+    let answer = |label: &str, key: &str, on: bool| {
+        Button::new(label)
+            .on_press(move |s: &mut State| s.answer_finder(on))
+            .build(k)
+            .key(format!("finder-{key}"))
+    };
+    let buttons = row()
+        .gap(8.0)
+        .child(answer("Yes, one is on", "yes", true))
+        .child(answer("No, all are dark", "no", false))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(State::stop_finding)
+                .build(k)
+                .key("finder-cancel"),
+        );
+    col()
+        .key("finder")
+        .role("group")
+        .label("LED finder")
+        .w_full()
+        .px(16.0)
+        .py(16.0)
+        .gap(10.0)
+        .radius(12.0)
+        .fill(k.c.text_base.alpha(0.06))
+        .child(text(format!("Is LED {} on?", f.led)).font(k.ty.ui_medium).color(k.c.text_base))
+        .child(muted(
+            k,
+            "Only this LED should be lit, in white, and everything else on this device dark. If \
+             several fans share this header, the same LED lights up on each. Answer yes if you \
+             see it on any of them.",
+        ))
+        .child(buttons)
 }
 
 fn facts(k: &Kit, d: &DeviceStatus) -> El {
@@ -428,8 +509,8 @@ pub fn confirm(s: &State, k: &Kit, layer: &mut Vec<El>) {
         device.is_some(),
         &format!("Turn on {name}?"),
         format!(
-            "This driver is experimental. {note} It sends lighting commands only and never saves \
-             anything to the device.{conflict}"
+            "This driver is experimental. {note} It sends lighting commands only, and none that is \
+             known to save anything to the device.{conflict}"
         ),
         ("Turn on", ButtonVariant::Contrast),
         |s| s.confirm = None,

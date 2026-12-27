@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -46,6 +46,13 @@ pub enum Request {
     Identify {
         device: String,
     },
+    /// Lights one LED of a resizable zone and nothing else on the device, to find out how many are
+    /// attached. `null` ends it. It also ends when the device's preferences change, and by
+    /// itself after a while.
+    ShowLed {
+        device: String,
+        led: Option<OneLed>,
+    },
     Rescan,
     SetSettings {
         settings: Settings,
@@ -61,6 +68,13 @@ pub enum Request {
     },
     Diagnostics,
     Quit,
+}
+
+/// One LED of a zone, counted from 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OneLed {
+    pub zone: String,
+    pub index: usize,
 }
 
 /// Fields left out stay as they are.
@@ -116,6 +130,9 @@ pub struct DeviceStatus {
     pub prefs: DevicePrefs,
     pub state: DeviceState,
     pub writes: u64,
+    /// The only LED that is lit, while [`Request::ShowLed`] is in effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only: Option<OneLed>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,6 +1,14 @@
 # ASUS Aura motherboard controllers
 
-**Not supported.** Nothing is sent to these controllers.
+| Board | Status |
+| --- | --- |
+| ROG Strix B850-F Gaming WiFi7 Neo, controller `0B05:1CD2` revision `0100` | Experimental: the logo and the three ARGB headers |
+| Any other board or revision with `0B05:1CD2` | Not supported, nothing is sent |
+
+The driver is `asus-neo`. Test programs that sent the same reports have shown the right colors on the
+logo of a real board and on the lights attached to two of its headers. The driver itself
+has run on that board for over five minutes and ended without reporting a problem. How its effects and exit
+actions look there has not been recorded yet, and the LED finder has only been tested on simulated boards.
 
 ROG Strix B850 boards carry a controller with the USB identifier `0B05:1CD2`. Other ASUS boards use
 the same identifier, so it does not say which board it is on. It has a WinUSB interface (0) and a HID
@@ -12,6 +20,10 @@ Two owners of a ROG Strix B850-F Gaming WiFi7 Neo have published recordings of A
 notes on them. The second owner's two recordings were decoded offline for this project: 15,163
 reports, all of them color updates.
 
+A third recording was made for this project on a board of that model, with controller revision `0100`
+and ASUS's AURA Service 3.11.12. It has two starts of the software with the controller's answers, and
+7,956 color reports. The lights attached to the ARGB headers visibly followed ASUS's software.
+
 | Offset | Meaning |
 | --- | --- |
 | 0 | Report id `41` |
@@ -20,48 +32,82 @@ reports, all of them color updates.
 | 4 | Header, 0 to 2 |
 | 5 | `00` or `01`; see below |
 | 6 | Onboard output, 0 or 1 |
-| 8 | `00`; by the first owner's notes, `01` in reports sent before the first color |
+| 8 | `00`; `01` in the reports sent before the first color |
 | 14, 15 | First LED, low byte first |
 | 16, 17 | Number of LEDs, at most 15 in what was recorded |
 | 18 on | Green, red, blue for each LED |
 
 ### Confirmed
 
-- Every recorded color report fits this layout, with zero in all other bytes.
+- Every color report in the three recordings fits this layout, with zero in all other bytes.
 - The first LED and the number of LEDs: a rainbow continues without a break from one report to the next.
-- Green, red, blue: the first owner saw the right colors on the board's logo. In the recordings, the
-  headers and the onboard outputs use the same order as each other.
+- Green, red, blue: seen on the logo with this driver, and in the recording for each color that was
+  chosen.
+- The headers, and each LED on them: with a test pattern, fans on header 1 and a light bar on header 3 showed
+  the colors sent to those LEDs. Header 2 was sent colors, but nothing was attached to it.
 - The onboard outputs are addressed separately, as ASUS's software gives them different colors.
 - Colors need no repeating. ASUS's software sends nothing for seconds while they stay the same.
 
-### Assumed
+### Commands
 
-These come from the first owner's notes on a recording of the software starting, which is not public.
-The recordings that are public began after that and contain none of these commands.
+`Confirmed` here means that the third recording shows it. The purpose is read from what was sent and
+answered, as there is no documentation.
 
-| Command | Probable use | Basis |
+| Command | Purpose | Basis |
 | --- | --- | --- |
-| `03` | Reads the headers | The answers list three, with 120 LEDs each |
-| `04` | Sets the number of LEDs on a header | The answers repeat the number |
+| `03` | Reads the headers | Confirmed: the answers list three, with 120 LEDs each |
+| `04 hh 00 78` | Sets the number of LEDs on header `hh` | Confirmed: the answer `84` repeats it. ASUS's software sets the 120 that is there already |
+| `05` with byte 8 set | Prepares an output | Confirmed: once for each header and onboard output, before the first color |
+| `21 00 01`, `21 00 00` | Turns the onboard lights on and off | `00` was sent when *off* was chosen, and byte 4 of the answer to `24` changed with it |
+| `24` | Reads a status with that switch in it | As above |
+| `25`, `29` | Read settings of the outputs | The answers name them |
+| `23`, `28` | Write those settings | All 24 times, they repeated what `25` or `29` had just answered |
 | `10` | Reads version and configuration | The form of the answers |
-| `05` with byte 8 set | Prepares an output | It comes before the first color and carries none |
-| `21 00 01` | Turns the outputs on after that | Without it, the logo ignored colors that followed |
-| `23`, `28` | Unknown | |
+| `08`, `09` | Unknown, only reads were seen | |
+
+- Between the two starts, the 191 commands and answers of the setup were the same, except for the
+  switch of `21`. That stayed as it was left while the software was not running.
+- Whether anything outlasts turning the PC off has not been checked.
 
 Byte 5 is `01` for one header in the public recordings, which has 12 LEDs, and `00` for the others,
 which have the usual 120. It may mark a Gen2 device.
 
-## What stands in the way
+## The driver
 
-- **Onboard logo.** One owner has controlled it with a driver of their own. That needs the command
-  `21`, whose full effect is not known.
-- **ARGB headers.** No report was found of a light on a header following anything but ASUS's software.
-  In the one attempt found, the attached devices had not followed ASUS's software either, so it shows
-  nothing about the protocol.
-- **Giving the lights back.** No command for it is known.
+It runs only if the USB identifiers, the revision, the board name that Windows read from the firmware
+and the report lengths all match. It can send these reports and no others:
 
-A recording of ASUS's software starting would settle most of this, if it includes the controller's
-answers and is made with a device on a header that visibly works.
+| Report | When |
+| --- | --- |
+| `41 05 00 00 hh 00 00 00 01`, `41 05 01 00 00 00 nn 00 01` | Once for each header `hh` and onboard output `nn`, when it starts |
+| `41 04 hh 00 78`, `41 03 01 hh` | After preparing a header. Any answer but the recorded one stops the driver |
+| `41 21 00 01` | Once, 2.65 seconds later; colors follow after 0.2 seconds |
+| `41 05 01 00 00 00 nn …` with one LED | For each onboard output, when the color of the logo changes |
+| `41 05 00 00 hh …` with 15 LEDs, eight times | For a header, when any LED on it changes |
+
+The setup is that of ASUS's software, in the same order. For solid colors, every report the driver makes
+is byte for byte in the third recording.
+
+- The controller cannot tell how many LEDs are attached, so that is set in the app. A header is sent no
+  colors until then. LEDs beyond that number are kept dark. *Find the last LED* lights one LED at a time
+  and asks whether it is on. It uses the same color reports as any effect.
+- Fans that share a header through a splitter all show the same LEDs. A fan with fewer LEDs shows only the
+  first part of what is sent.
+- Both onboard outputs always get the same color, as which part of the logo each one lights is not known.
+- The controller does not answer color reports, so the driver cannot tell whether they worked.
+- Reports are 3 ms apart, as in ASUS's software. With all headers in use, that allows about 12 updates a
+  second.
+- If the engine quits while the driver is still starting, the chosen ending reaches only the logo.
+- *Release* is not offered, as no command for it is known. Whether turning the PC off brings back the
+  board's own lighting has not been checked.
+- Left out on purpose: `23` and `28`, which write settings and are not needed, and all commands that only
+  read, apart from `03`.
+
+## What is not supported
+
+- **Other boards.** They share the controller, but may use its outputs differently.
+- **Giving the lights back** to the board's own effect. No command for it is known.
+- **Gen2 devices** that need byte 5 set. None was available to test.
 
 ## The documented controllers
 
@@ -79,5 +125,6 @@ available to test.
   for the logo
 - Second owner: [OpenRGB issue 6046](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6046),
   with both recordings
+- The third recording is not published, as the answers contain what may be serial numbers
 - [OpenRGB merge request 3810](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3810), a
   draft. It disagrees with the recordings on the order of colors and the address of the logo

@@ -26,6 +26,14 @@ pub const SCENES: &[Scene] = &[
         s.select("mock:motherboard");
         s.preview.draw_at(1.2);
     }),
+    ("finder", |s| {
+        fill(s, Page::Devices);
+        s.toggle_device("mock:motherboard");
+        s.accept_experimental();
+        s.select("mock:motherboard");
+        s.status.devices.iter_mut().for_each(|d| d.state = DeviceState::Active);
+        s.find_leds("mock:motherboard", "argb-1", 120);
+    }),
     ("unsupported", |s| {
         fill(s, Page::Devices);
         s.select("mock:keyboard");
@@ -70,6 +78,7 @@ pub fn fill(s: &mut State, page: Page) {
                     ..Default::default()
                 },
                 writes: if on { 1284 } else { 0 },
+                only: None,
                 info: d.info,
             }
         })

@@ -30,7 +30,11 @@ pub enum StopReason {
 /// trouble people with photosensitive epilepsy.
 const IDENTIFY: Duration = Duration::from_millis(3000);
 const IDENTIFY_HALF: u128 = 500;
-const STOP_LIMIT: Duration = Duration::from_millis(2500);
+/// How long one LED stays lit alone if nobody asks for another.
+const ONE_LED: Duration = Duration::from_secs(120);
+/// Longer than the slowest driver takes to start, and within the five seconds Windows gives a
+/// program when it shuts down.
+const STOP_LIMIT: Duration = Duration::from_millis(4000);
 /// Windows gives programs about two seconds before it suspends them.
 const SUSPEND_LIMIT: Duration = Duration::from_millis(1500);
 const SAVE_DELAY: Duration = Duration::from_millis(500);
@@ -93,7 +97,32 @@ struct Device {
     shown: Vec<Rgb>,
     stale: bool,
     identify: Option<Instant>,
+    alone: Option<Alone>,
     retries: u32,
+}
+
+/// One LED lit by itself.
+struct Alone {
+    led: OneLed,
+    /// Lengths of all zones, with the LED's own at its longest.
+    zones: Vec<usize>,
+    /// The LED's place among all of them.
+    place: usize,
+    until: Instant,
+}
+
+impl Alone {
+    fn new(led: OneLed, info: &DeviceInfo, layout: &Layout, now: Instant) -> Result<Self, String> {
+        let at = info.zones.iter().position(|z| z.id == led.zone).ok_or("there is no such zone")?;
+        let most = info.zones[at].resizable_to.ok_or("the number of LEDs there is known")?;
+        if led.index >= most {
+            return Err(format!("there are at most {most} LEDs there"));
+        }
+        let mut zones = layout.zones().to_vec();
+        zones[at] = most;
+        let place = zones[..at].iter().sum::<usize>() + led.index;
+        Ok(Alone { led, zones, place, until: now + ONE_LED })
+    }
 }
 
 impl Device {
@@ -109,6 +138,7 @@ impl Device {
             worker.finish(action.supported_by(&self.info.exit_actions));
         }
         self.identify = None;
+        self.alone = None;
         self.state = state;
     }
 }
@@ -281,9 +311,27 @@ impl State {
         player.set_time(time);
         let mut moving = self.clock.is_running() && player.moves_after(time);
         let mut fastest = 0f32;
+        let mut ended = false;
         for device in self.devices.values_mut().filter(|d| d.state == DeviceState::Active) {
             let Some(worker) = &device.worker else { continue };
             fastest = fastest.max(device.info.max_fps);
+            if device.alone.as_ref().is_some_and(|a| a.until <= now) {
+                device.alone = None;
+                device.stale = true;
+                ended = true;
+            }
+            if let Some(alone) = &device.alone {
+                device.frame.clear();
+                device.frame.resize(alone.zones.iter().sum(), Rgb::BLACK);
+                device.frame[alone.place] = Rgb::WHITE;
+                if std::mem::take(&mut device.stale) || device.frame != device.shown {
+                    worker.show(&device.frame, &alone.zones);
+                    device.shown.clone_from(&device.frame);
+                }
+                // Keeps the clock running until this ends.
+                moving = true;
+                continue;
+            }
             let flashing = device.identify.map(|start| now.saturating_duration_since(start));
             match flashing.filter(|elapsed| *elapsed < IDENTIFY) {
                 Some(elapsed) => {
@@ -302,6 +350,9 @@ impl State {
                 device.shown.clone_from(&device.frame);
             }
         }
+        if ended {
+            self.touch();
+        }
         let fps = fastest.min(self.config.settings.fps as f32);
         (moving && fps > 0.0).then(|| Duration::from_secs_f32(1.0 / fps))
     }
@@ -312,6 +363,11 @@ impl State {
             prefs: self.config.devices.get(id).cloned().unwrap_or_default(),
             state: d.state.clone(),
             writes: d.worker.as_ref().map_or(0, Worker::writes),
+            only: d
+                .alone
+                .as_ref()
+                .filter(|_| d.state == DeviceState::Active)
+                .map(|a| a.led.clone()),
         });
         Status {
             protocol: PROTOCOL,
@@ -476,6 +532,7 @@ impl Shared {
             shown: Vec::new(),
             stale: true,
             identify: None,
+            alone: None,
             retries: 0,
         };
         state.devices.insert(id.clone(), device);
@@ -545,6 +602,7 @@ impl Shared {
             Event::Failed(error) => {
                 self.log.warn(format_args!("{name}: {error}"));
                 if device.is_running() {
+                    device.alone = None;
                     device.state = DeviceState::Failed { message: error.to_string() };
                     if matches!(error, DeviceError::Unexpected(_)) {
                         // Do not keep talking to something that is not what it should be.
@@ -717,6 +775,9 @@ impl Shared {
                     ..*prefs
                 };
                 stored.sanitize();
+                if let Some(device) = state.devices.get_mut(&id) {
+                    device.alone = None;
+                }
                 state.arrange(&id);
             }
             Request::ForgetDevice { device: id } => {
@@ -735,6 +796,18 @@ impl Shared {
                     return Err("only a device that is turned on can be identified".into());
                 }
                 device.identify = Some(now);
+            }
+            Request::ShowLed { device: id, led } => {
+                let device = state.devices.get_mut(&id).ok_or("there is no such device")?;
+                let alone = match led {
+                    Some(_) if device.state != DeviceState::Active => {
+                        return Err("only a device that is turned on can show an LED".into());
+                    }
+                    Some(led) => Some(Alone::new(led, &device.info, &device.layout, now)?),
+                    None => None,
+                };
+                device.alone = alone;
+                device.stale = true;
             }
             Request::Rescan => {
                 state.devices.values_mut().for_each(|d| d.retries = 0);

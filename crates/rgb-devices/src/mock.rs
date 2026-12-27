@@ -88,6 +88,7 @@ impl MockBackend {
         };
         let mut header = Zone::strip("argb-1", "Header 1", 30, 0.5);
         header.resizable_to = Some(120);
+        let unused = Zone { resizable_to: Some(120), ..Zone::strip("argb-2", "Header 2", 0, 0.5) };
         let devices = vec![
             device(
                 "gpu",
@@ -104,7 +105,7 @@ impl MockBackend {
                 "motherboard",
                 "ATX Motherboard",
                 Category::Motherboard,
-                vec![Zone::strip("shroud", "I/O shroud", 5, 0.2), header],
+                vec![Zone::strip("shroud", "I/O shroud", 5, 0.2), header, unused],
                 Support::Experimental { note: "A stand-in for a driver nobody has tested.".into() },
                 COMMON,
             ),

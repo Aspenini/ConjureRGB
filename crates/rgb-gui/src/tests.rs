@@ -5,6 +5,7 @@ use crate::link::News;
 use crate::state::{Page, State};
 use crate::views;
 use rgb_core::Support;
+use rgb_core::ipc::DeviceState;
 use rune::{Env, Runtime, Tx};
 
 type Window = Runtime<State>;
@@ -143,4 +144,80 @@ fn an_old_answer_does_not_undo_a_newer_choice() {
     let late = News::Status { status: Box::new(before), seen: 0 };
     assert!(!window.state.hear(late, &mut Tx::default()));
     assert_eq!(window.state.device(MOUSE).unwrap().prefs.brightness, 0.25);
+}
+
+/// Turns the simulated motherboard on, as if the engine had started it.
+fn open_board() -> Window {
+    let mut window = open(Page::Devices);
+    window.state.toggle_device(BOARD);
+    window.state.accept_experimental();
+    window.state.select(BOARD);
+    window.state.status.devices.iter_mut().for_each(|d| d.state = DeviceState::Active);
+    settle(&mut window);
+    window
+}
+
+fn leds(window: &Window, zone: &str) -> Option<usize> {
+    window.state.device(BOARD).unwrap().prefs.zones.get(zone).and_then(|z| z.leds)
+}
+
+#[test]
+fn leds_are_set_one_at_a_time_within_the_limits() {
+    let mut window = open_board();
+    click(&mut window, "less-argb-2");
+    assert_eq!(leds(&window, "argb-2").unwrap_or(0), 0, "never below none");
+    (0..3).for_each(|_| click(&mut window, "more-argb-2"));
+    click(&mut window, "less-argb-2");
+    assert_eq!(leds(&window, "argb-2"), Some(2));
+    window.state.set_leds(BOARD, "argb-2", 120);
+    settle(&mut window);
+    click(&mut window, "more-argb-2");
+    assert_eq!(leds(&window, "argb-2"), Some(120), "never past the end");
+}
+
+#[test]
+fn the_finder_counts_by_asking() {
+    let mut window = open_board();
+    let lit = |w: &Window| w.state.device(BOARD).unwrap().only.clone();
+    click(&mut window, "find-argb-2");
+    for _ in 0..20 {
+        let Some(led) = lit(&window) else { break };
+        assert_eq!(led.zone, "argb-2");
+        click(&mut window, if led.index < 12 { "finder-yes" } else { "finder-no" });
+    }
+    assert_eq!(leds(&window, "argb-2"), Some(12));
+    assert!(window.state.finder.is_none() && !is_shown(&window, "finder"));
+}
+
+#[test]
+fn leaving_the_finder_brings_the_effect_back() {
+    type Leave = fn(&mut Window);
+    let ways: [(&str, Leave); 5] = [
+        ("cancel", |w| click(w, "finder-cancel")),
+        ("another page", |w| click(w, "Settings")),
+        ("another device", |w| w.state.select(MOUSE)),
+        ("off", |w| w.state.toggle_device(BOARD)),
+        ("closing", |w| w.state.close()),
+    ];
+    for (way, leave) in ways {
+        let mut window = open_board();
+        let before = leds(&window, "argb-1");
+        click(&mut window, "find-argb-1");
+        assert!(is_shown(&window, "finder"));
+        leave(&mut window);
+        assert!(window.state.finder.is_none(), "{way}");
+        assert_eq!(window.state.device(BOARD).unwrap().only, None, "{way}");
+        assert_eq!(leds(&window, "argb-1"), before, "{way}");
+    }
+}
+
+#[test]
+fn the_finder_closes_when_the_engine_ends_it() {
+    let mut window = open_board();
+    click(&mut window, "find-argb-1");
+    let mut status = window.state.status.clone();
+    status.devices.iter_mut().for_each(|d| d.only = None);
+    let news = News::Status { status: Box::new(status), seen: u64::MAX };
+    assert!(window.state.hear(news, &mut Tx::default()), "the window is redrawn");
+    assert!(window.state.finder.is_none());
 }

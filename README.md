@@ -13,7 +13,8 @@ Effects are plain `.rexf` files, an open format specified in [`spec/rexf`](spec/
 | MSI GeForce RTX 5090 Gaming Trio OC | Verified |
 | MSI GeForce RTX 5070, 5070 Ti and 5080 Gaming Trio | Experimental |
 | Other devices that follow the HID LampArray standard (Windows Dynamic Lighting) | Experimental |
-| ASUS Aura controller `0B05:1CD2` (ROG Strix B850 and similar boards) | Recognized, not supported |
+| Logo and ARGB headers of the ASUS ROG Strix B850-F Gaming WiFi7 Neo | Experimental |
+| Other ASUS boards with the Aura controller `0B05:1CD2` | Recognized, not supported |
 | Keyboards with the Sonix controller `0C45:652F` | Recognized, not supported |
 
 "Verified" means someone has confirmed the driver on that exact model. "Experimental" means the

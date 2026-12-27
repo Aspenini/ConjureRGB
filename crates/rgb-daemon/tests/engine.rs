@@ -1,6 +1,6 @@
 //! The whole engine against simulated devices: no hardware, no pipe, no window.
 
-use rgb_core::config::{Config, DevicePrefs, WakeAction};
+use rgb_core::config::{Config, DevicePrefs, WakeAction, ZonePrefs};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_daemon::{Engine, Environment, StopReason};
@@ -298,4 +298,50 @@ fn deleting_the_selected_effect_falls_back() {
     assert_eq!(rig.status().lighting.effect, effect);
     rig.ok(Request::DeleteEffect { effect });
     assert_eq!(rig.status().lighting.effect, "org.conjurergb.neon-shift");
+}
+
+#[test]
+fn one_led_can_be_lit_alone_to_count_them() {
+    let rig = Rig::new("one-led");
+    let show = |zone: &str, index| {
+        let led = Some(OneLed { zone: zone.into(), index });
+        rig.engine.handle(Request::ShowLed { device: BOARD.into(), led })
+    };
+    let refused = |r: Response| matches!(r, Response::Error { .. });
+    assert!(refused(show("argb-2", 0)), "not while the device is off");
+    rig.lighting(effect("static"));
+    rig.enable(BOARD);
+    // Five fixed LEDs, 30 on the first header and none on the second.
+    wait("the effect", || rig.mock(BOARD).record().last.len() == 35);
+    let before = rig.mock(BOARD).record().last;
+    assert!(refused(show("argb-2", 120)), "past the end of the header");
+    assert!(refused(show("shroud", 0)), "its length is known");
+    assert!(refused(show("attic", 0)));
+
+    for (zone, index, length, place) in
+        [("argb-2", 0, 155, 35), ("argb-2", 119, 155, 154), ("argb-1", 40, 125, 45)]
+    {
+        assert_eq!(show(zone, index), Response::Ok);
+        wait("one LED", || {
+            let last = rig.mock(BOARD).record().last;
+            last.len() == length
+                && last.iter().enumerate().all(|(i, c)| (*c == Rgb::WHITE) == (i == place))
+                && last.iter().filter(|c| **c != Rgb::BLACK).count() == 1
+        });
+        let only = device(&rig.status(), BOARD).only.clone();
+        assert_eq!(only, Some(OneLed { zone: zone.into(), index }));
+    }
+    rig.ok(Request::ShowLed { device: BOARD.into(), led: None });
+    wait("the effect again", || rig.mock(BOARD).record().last == before);
+    assert_eq!(device(&rig.status(), BOARD).only, None);
+
+    // Saving the number that was found ends it too, and so does turning the device off.
+    assert_eq!(show("argb-2", 7), Response::Ok);
+    let zones = [("argb-2".to_string(), ZonePrefs { leds: Some(8), ..Default::default() })];
+    let prefs = Box::new(DevicePrefs { zones: zones.into(), ..Default::default() });
+    rig.ok(Request::SetDevicePrefs { device: BOARD.into(), prefs });
+    wait("eight more LEDs", || rig.mock(BOARD).record().last.len() == 43);
+    assert_eq!(show("argb-2", 7), Response::Ok);
+    rig.set_enabled(BOARD, false);
+    assert_eq!(device(&rig.status(), BOARD).only, None);
 }

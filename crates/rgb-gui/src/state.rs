@@ -3,6 +3,7 @@
 //! A control changes the local copy at once and sends the engine a request. Answers that were on
 //! their way before the request was carried out are ignored, so nothing jumps back.
 
+use crate::finder::{Finder, Next};
 use crate::link::{Link, Message, News};
 use crate::preview::{Preview, swatch};
 use rexf::Value;
@@ -67,6 +68,8 @@ pub struct State {
     /// Device waiting for the user to accept an experimental driver.
     pub confirm: Option<String>,
     pub deleting: Option<String>,
+    /// The search for the number of LEDs on a header.
+    pub finder: Option<Finder>,
     pub notice: Option<Notice>,
     pub dropping: bool,
     pub preview: Preview,
@@ -100,6 +103,7 @@ impl Default for State {
             color: None,
             confirm: None,
             deleting: None,
+            finder: None,
             notice: None,
             dropping: false,
             preview: Preview::new(),
@@ -138,10 +142,20 @@ impl State {
                     && status.effects_revision == self.status.effects_revision;
                 let rate = if status.lighting.paused { 0.0 } else { status.lighting.speed };
                 self.preview.sync(status.time, rate);
+                // The engine ends the search when nobody answers for a while or the device goes
+                // away, and may refuse to start it.
+                let lit = |f: &Finder| {
+                    let device = status.devices.iter().find(|d| d.info.id == f.device);
+                    device.is_some_and(|d| d.only.is_some())
+                };
+                let ended = self.finder.take_if(|f| !lit(f)).is_some();
+                if ended && self.notice.is_none() {
+                    self.say("The LED finder has ended", false, tx);
+                }
                 if same {
                     // Only the clock and the write counters moved.
                     self.status = *status;
-                    return false;
+                    return ended;
                 }
                 let before = std::mem::replace(&mut self.status, *status);
                 if before.settings.appearance != self.status.settings.appearance || !connected {
@@ -208,6 +222,7 @@ impl State {
     }
 
     pub fn go(&mut self, page: Page) {
+        self.stop_finding();
         self.page = page;
         self.open = None;
         self.color = None;
@@ -491,6 +506,9 @@ impl State {
     }
 
     pub fn select(&mut self, id: &str) {
+        if self.finder.as_ref().is_some_and(|f| f.device != id) {
+            self.stop_finding();
+        }
         self.selected = Some(id.into());
         self.open = None;
         self.color = None;
@@ -530,6 +548,8 @@ impl State {
             device.prefs.enabled = enabled;
             device.state = if enabled { DeviceState::Starting } else { DeviceState::Off };
             let accept_experimental = device.prefs.accepted_experimental;
+            device.only = None;
+            self.finder.take_if(|f| f.device == id);
             let device = id.into();
             self.send(Request::SetDeviceEnabled { device, enabled, accept_experimental });
         }
@@ -539,12 +559,58 @@ impl State {
         let Some(device) = self.device_mut(id) else { return };
         f(&mut device.prefs);
         let prefs = Box::new(device.prefs.clone());
+        // The engine shows the effect again when preferences change.
+        device.only = None;
+        self.finder.take_if(|f| f.device == id);
         self.show_device();
         self.send(Request::SetDevicePrefs { device: id.into(), prefs });
     }
 
     pub fn identify(&mut self, id: &str) {
         self.send(Request::Identify { device: id.into() });
+    }
+
+    /// Starts looking for the last LED on a header that takes up to `most`.
+    pub fn find_leds(&mut self, id: &str, zone: &str, most: usize) {
+        self.stop_finding();
+        self.finder = Some(Finder::new(id, zone, most));
+        self.light_found();
+    }
+
+    /// The user says whether the LED that should be lit is.
+    pub fn answer_finder(&mut self, on: bool) {
+        match self.finder.as_mut().map(|f| f.answer(on)) {
+            Some(Next::Light(_)) => self.light_found(),
+            Some(Next::Found(count)) => {
+                if let Some(f) = self.finder.take() {
+                    self.set_leds(&f.device, &f.zone, count);
+                }
+            }
+            None => {}
+        }
+    }
+
+    pub fn stop_finding(&mut self) {
+        if let Some(f) = self.finder.take() {
+            self.show_led(f.device, None);
+        }
+    }
+
+    fn light_found(&mut self) {
+        if let Some(f) = self.finder.clone() {
+            self.show_led(f.device, Some(OneLed { zone: f.zone, index: f.led - 1 }));
+        }
+    }
+
+    fn show_led(&mut self, device: String, led: Option<OneLed>) {
+        if let Some(d) = self.device_mut(&device) {
+            d.only.clone_from(&led);
+        }
+        self.send(Request::ShowLed { device, led });
+    }
+
+    pub fn set_leds(&mut self, id: &str, zone: &str, count: usize) {
+        self.update_prefs(id, |p| p.zones.entry(zone.into()).or_default().leds = Some(count));
     }
 
     pub fn rescan(&mut self) {
@@ -611,6 +677,7 @@ impl State {
     /// The window is closing: deliver what is pending, and quit the engine if it is not meant to
     /// run without a window.
     pub fn close(&mut self) {
+        self.stop_finding();
         let quit = self.is_connected() && !self.status.settings.background;
         if let Some(link) = self.link.take() {
             link.finish(quit.then_some(Request::Quit));

@@ -1,28 +1,25 @@
 //! HID collections and PCI devices, through SetupAPI and the HID class driver.
 
 use crate::Reports;
+use crate::asus_neo;
 use crate::lamp_array::{Attributes, Lamps, USAGE_PAGE};
 use rgb_core::{DeviceError, Rgb};
-use rgb_devices::registry::PciMatch;
+use rgb_devices::registry::{HidId, PciMatch};
 use std::ptr::{null, null_mut};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::Win32::Devices::DeviceAndDriverInstallation::*;
 use windows_sys::Win32::Devices::HumanInterfaceDevice::*;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::*;
+use windows_sys::Win32::System::Registry::*;
 use windows_sys::Win32::System::Threading::*;
 
 /// One top-level collection of a HID device.
 #[derive(Debug, Clone)]
 pub struct Interface {
     path: Vec<u16>,
-    pub vendor: u16,
-    pub product: u16,
-    /// The USB interface number, for devices with several.
-    pub interface: Option<u8>,
-    pub usage_page: u16,
-    pub usage: u16,
+    pub id: HidId,
     /// Report lengths in bytes, with the id.
     pub input: u16,
     pub output: u16,
@@ -171,11 +168,14 @@ fn inspect(path: Vec<u16>) -> Option<Interface> {
             && HidP_GetCaps(data.0, &mut caps) == HIDP_STATUS_SUCCESS
     };
     known.then(|| Interface {
-        interface: interface_number(&String::from_utf16_lossy(&path)),
-        vendor: ids.VendorID,
-        product: ids.ProductID,
-        usage_page: caps.UsagePage,
-        usage: caps.Usage,
+        id: HidId {
+            vendor: ids.VendorID,
+            product: ids.ProductID,
+            revision: ids.VersionNumber,
+            interface: interface_number(&String::from_utf16_lossy(&path)),
+            usage_page: caps.UsagePage,
+            usage: caps.Usage,
+        },
         input: caps.InputReportByteLength,
         output: caps.OutputReportByteLength,
         feature: caps.FeatureReportByteLength,
@@ -310,6 +310,66 @@ impl Reports for HidPort {
         // SAFETY: `report` outlives `run`, which waits for the operation to end.
         self.run(time, |f, o| unsafe { ReadFile(f, data, length, null_mut(), o) })
     }
+}
+
+/// The lighting controller of ASUS's board. It is only sent the reports that
+/// [`asus_neo::Report`] has.
+pub struct BoardPort {
+    port: HidPort,
+    last: Option<Instant>,
+}
+
+impl BoardPort {
+    pub fn open(i: &Interface) -> Result<Self, DeviceError> {
+        const LENGTH: u16 = asus_neo::LENGTH as u16;
+        if (i.input, i.output, i.feature) != (LENGTH, LENGTH, 0) {
+            let lengths = format!("reports of {}/{}/{} bytes", i.input, i.output, i.feature);
+            return Err(DeviceError::Unexpected(lengths));
+        }
+        Ok(BoardPort { port: HidPort::open(i)?, last: None })
+    }
+}
+
+impl asus_neo::Port for BoardPort {
+    fn send(&mut self, report: asus_neo::Report) -> Result<(), DeviceError> {
+        if let Some(last) = self.last {
+            std::thread::sleep(asus_neo::PACE.saturating_sub(last.elapsed()));
+        }
+        self.last = Some(Instant::now());
+        self.port.write(&report.bytes())
+    }
+
+    fn receive(&mut self) -> Result<Option<[u8; asus_neo::LENGTH]>, DeviceError> {
+        let mut answer = [0; asus_neo::LENGTH];
+        Ok(self.port.read(&mut answer, WRITE_TIME)?.map(|_| answer))
+    }
+}
+
+/// The mainboard's product name, which Windows copies from the firmware when it starts. Empty if
+/// there is none.
+pub fn board_name() -> String {
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let key = wide(r"HARDWARE\DESCRIPTION\System\BIOS");
+    let value = wide("BaseBoardProduct");
+    let mut name = [0u16; 128];
+    let mut size = size_of_val(&name) as u32;
+    // SAFETY: the strings end in a zero, and `size` is the size of `name` in bytes.
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_LOCAL_MACHINE,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_SZ,
+            null_mut(),
+            name.as_mut_ptr().cast(),
+            &mut size,
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return String::new();
+    }
+    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
+    String::from_utf16_lossy(&name[..end]).trim().into()
 }
 
 /// The feature reports of a LampArray. Report ids and layouts differ between devices, so

@@ -3,14 +3,16 @@
 ## Rules every driver follows
 
 - A device is recognized by its bus identifiers, never by its name. For HID that means vendor,
-  product, interface, usage page and usage; for graphics cards all four PCI identifiers.
+  product, interface, usage page and usage; for graphics cards all four PCI identifiers. Where
+  different mainboards share a controller, the board's name and the USB revision must match too.
 - Finding devices sends them nothing. HID collections are opened without read or write access, and
   graphics cards are read from Windows' device list.
 - Nothing is sent until you switch a device on. An experimental driver also asks for confirmation.
 - A driver checks that the device answers as documented before it changes anything, where the
   protocol can answer. If it does not, the driver stops.
 - Only lighting commands exist in the code. There is none for firmware, BIOS, voltages, clocks,
-  power limits or fans, and none that saves to a device's permanent memory.
+  power limits or fans, and none that is known to save to a device's permanent memory. Whether the
+  switch for the logo in [`asus-neo`](asus-aura.md) outlasts a power-off has not been checked.
 - The PC's SMBus is not accessed at all.
 
 ## Status
@@ -21,7 +23,8 @@
 | [`msi-blackwell`](msi-blackwell.md) | RTX 5090 Gaming Trio OC | Verified |
 | [`msi-blackwell`](msi-blackwell.md) | RTX 5070 / 5070 Ti / 5080 Gaming Trio | Experimental |
 | [`hid-lamp-array`](lamp-array.md) | Any HID LampArray without its own entry | Experimental |
-| none | [ASUS Aura `0B05:1CD2`](asus-aura.md) | Not supported |
+| [`asus-neo`](asus-aura.md) | Logo and ARGB headers of the ROG Strix B850-F Gaming WiFi7 Neo | Experimental |
+| none | [ASUS Aura `0B05:1CD2`](asus-aura.md) on other boards | Not supported |
 | none | [Sonix keyboard `0C45:652F`](sonix-keyboard.md) | Not supported |
 
 A driver becomes *verified* when colors, zones and every exit action have been checked by eye on that
@@ -34,6 +37,7 @@ exact model. Until then its registry entry says `Experimental`.
 | `logitech-color-leds` | yes | yes | yes | yes | no |
 | `msi-blackwell` | yes | no | yes | yes | no |
 | `hid-lamp-array` | yes | yes | yes | yes | no |
+| `asus-neo` | yes | no | yes | yes | no |
 
 *Release* hands the lights back to the device's own firmware. *Restore previous* is offered by no
 driver, because none of these protocols can read back what was shown before.

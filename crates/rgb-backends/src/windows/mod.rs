@@ -3,10 +3,11 @@
 mod hid;
 mod nvapi;
 
+use crate::asus_neo::Board;
 use crate::lamp_array::{self, LampArray};
 use crate::logitech::ColorLeds;
 use crate::msi::GamingTrio;
-use hid::{HidPort, Interface, LampPort};
+use hid::{BoardPort, HidPort, Interface, LampPort};
 use rgb_core::stable_hash;
 use rgb_core::*;
 use rgb_devices::registry::{self, Entry, PciMatch, Protocol};
@@ -52,6 +53,15 @@ impl Open for OpenLogitech {
     }
 }
 
+struct OpenAsusNeo(Interface);
+
+impl Open for OpenAsusNeo {
+    fn open(&self) -> Result<Opened, DeviceError> {
+        let control = Box::new(Board::open(BoardPort::open(&self.0)?)?);
+        Ok(Opened { control, zones: None })
+    }
+}
+
 impl Backend for HidBackend {
     fn name(&self) -> &'static str {
         "USB HID"
@@ -59,14 +69,15 @@ impl Backend for HidBackend {
 
     fn detect(&self) -> Result<Vec<Detected>, String> {
         let (mut found, mut places) = (Vec::new(), Vec::new());
+        let board = hid::board_name();
         for i in hid::interfaces()? {
-            let entry = registry::find_hid(i.vendor, i.product, i.interface, i.usage_page, i.usage);
-            let Some(entry) = entry else { continue };
-            let hardware_id = format!("USB {:04X}:{:04X}", i.vendor, i.product);
+            let Some(entry) = registry::find_hid(i.id, &board) else { continue };
+            let hardware_id = format!("USB {:04X}:{:04X}", i.id.vendor, i.id.product);
             let info = describe(entry, String::new(), Connection::UsbHid, hardware_id);
             places.push(i.place());
             let open: Option<Box<dyn Open>> = match entry.protocol {
                 Protocol::LogitechColorLeds => Some(Box::new(OpenLogitech(i))),
+                Protocol::AsusNeo => Some(Box::new(OpenAsusNeo(i))),
                 Protocol::MsiBlackwell | Protocol::None => None,
             };
             found.push(Detected { info, open });
@@ -76,19 +87,22 @@ impl Backend for HidBackend {
     }
 
     fn diagnostics(&self) -> String {
-        let mut report = String::new();
+        let board = hid::board_name();
+        let mut report = format!("Mainboard: {board}\n");
         // Ordinary keyboard, mouse and headset collections are of no interest here.
-        let special = |i: &Interface| i.usage_page >= 0xff00 || i.usage_page == 0x59;
+        let special = |i: &Interface| i.id.usage_page >= 0xff00 || i.id.usage_page == 0x59;
         for i in hid::interfaces().unwrap_or_default().iter().filter(|i| special(i)) {
-            let entry = registry::find_hid(i.vendor, i.product, i.interface, i.usage_page, i.usage);
+            let entry = registry::find_hid(i.id, &board);
             let _ = writeln!(
                 report,
-                "{:04X}:{:04X} interface {} page {:04X} usage {:04X} reports {}/{}/{}: {}",
-                i.vendor,
-                i.product,
-                i.interface.map_or("-".into(), |n| n.to_string()),
-                i.usage_page,
-                i.usage,
+                "{:04X}:{:04X} rev {:04X} interface {} page {:04X} usage {:04X} reports \
+                 {}/{}/{}: {}",
+                i.id.vendor,
+                i.id.product,
+                i.id.revision,
+                i.id.interface.map_or("-".into(), |n| n.to_string()),
+                i.id.usage_page,
+                i.id.usage,
                 i.input,
                 i.output,
                 i.feature,
@@ -126,7 +140,7 @@ impl Backend for NvidiaBackend {
             let info = describe(entry, String::new(), Connection::NvidiaI2c, hardware_id);
             let open: Option<Box<dyn Open>> = match entry.protocol {
                 Protocol::MsiBlackwell => Some(Box::new(OpenMsi(id))),
-                Protocol::LogitechColorLeds | Protocol::None => None,
+                Protocol::LogitechColorLeds | Protocol::AsusNeo | Protocol::None => None,
             };
             found.push(Detected { info, open });
             places.push(place);
@@ -173,9 +187,10 @@ impl Backend for LampArrayBackend {
     fn detect(&self) -> Result<Vec<Detected>, String> {
         let (mut found, mut places) = (Vec::new(), Vec::new());
         for i in hid::interfaces()? {
-            let is_array = (i.usage_page, i.usage) == (lamp_array::USAGE_PAGE, lamp_array::USAGE);
+            let is_array =
+                (i.id.usage_page, i.id.usage) == (lamp_array::USAGE_PAGE, lamp_array::USAGE);
             // A device with an entry of its own must not appear a second time.
-            if !is_array || registry::knows_usb(i.vendor, i.product) {
+            if !is_array || registry::knows_usb(i.id.vendor, i.id.product) {
                 continue;
             }
             let info = DeviceInfo {
@@ -189,7 +204,7 @@ impl Backend for LampArrayBackend {
                            real hardware yet."
                         .into(),
                 },
-                hardware_id: format!("HID {:04X}:{:04X}", i.vendor, i.product),
+                hardware_id: format!("HID {:04X}:{:04X}", i.id.vendor, i.id.product),
                 driver: "hid-lamp-array".into(),
                 zones: Vec::new(),
                 exit_actions: vec![
