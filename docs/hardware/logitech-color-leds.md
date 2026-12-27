@@ -4,7 +4,7 @@
 | --- | --- |
 | Driver | `logitech-color-leds`, [`logitech.rs`](../../crates/rgb-backends/src/logitech.rs) |
 | Devices | G502 HERO, USB `046D:C08B`, interface 1, usage page `FF00`, usage `0002` |
-| Status | Experimental |
+| Status | Verified |
 | Sources | OpenRGB (`LogitechController`), libratbag (`hidpp20`). They agree on every command used here |
 
 ## Protocol
@@ -32,8 +32,8 @@ Zone 0 is the primary light and zone 1 the logo.
 
 ## Tested so far
 
-On 2026-12-27 the driver ran for five minutes on one G502 HERO, which acknowledged the commands. That
-the colors were right and that each exit action does what it says has not been recorded yet.
+On one G502 HERO, in December 2026: the colors matched the preview in the window, and every exit
+action did what it says.
 
 ## Limits
 

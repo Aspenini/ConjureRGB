@@ -17,8 +17,9 @@
 
 | Driver | Devices | Status |
 | --- | --- | --- |
-| [`logitech-color-leds`](logitech-color-leds.md) | G502 HERO | Experimental |
-| [`msi-blackwell`](msi-blackwell.md) | RTX 5070 / 5070 Ti / 5080 / 5090 Gaming Trio | Experimental |
+| [`logitech-color-leds`](logitech-color-leds.md) | G502 HERO | Verified |
+| [`msi-blackwell`](msi-blackwell.md) | RTX 5090 Gaming Trio OC | Verified |
+| [`msi-blackwell`](msi-blackwell.md) | RTX 5070 / 5070 Ti / 5080 Gaming Trio | Experimental |
 | [`hid-lamp-array`](lamp-array.md) | Any HID LampArray without its own entry | Experimental |
 | none | [ASUS Aura `0B05:1CD2`](asus-aura.md) | Not supported |
 | none | [Sonix keyboard `0C45:652F`](sonix-keyboard.md) | Not supported |

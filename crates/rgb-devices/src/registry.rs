@@ -82,10 +82,10 @@ impl Entry {
     }
 }
 
-const MOUSE_UNTESTED: &str = "Its protocol is documented by two independent projects, but this \
-    driver has not been confirmed on real hardware yet.";
-const CARD_UNTESTED: &str = "Its commands follow other lighting software that supports this exact \
-    card, but this driver has not been confirmed on real hardware yet.";
+const CARD_UNTESTED: Status = Status::Experimental(
+    "This driver works on the RTX 5090 Gaming Trio OC. Other lighting software sends this card the \
+     same commands, but nobody has confirmed this driver on it yet.",
+);
 
 const fn hid(vendor: u16, product: u16, interface: u8, usage_page: u16, usage: u16) -> Match {
     Match::Hid(HidMatch { vendor, product, interface: Some(interface), usage_page, usage })
@@ -95,14 +95,14 @@ const fn msi(device: u16, subdevice: u16) -> Match {
     Match::Pci(PciMatch { vendor: 0x10de, device, subvendor: 0x1462, subdevice })
 }
 
-const fn gaming_trio(name: &'static str, device: u16, subdevice: u16) -> Entry {
+const fn gaming_trio(name: &'static str, device: u16, subdevice: u16, status: Status) -> Entry {
     Entry {
         name,
         manufacturer: "MSI",
         category: Category::GraphicsCard,
         matches: msi(device, subdevice),
         protocol: Protocol::MsiBlackwell,
-        status: Status::Experimental(CARD_UNTESTED),
+        status,
         zones: gaming_trio_zones,
         exit_actions: &[ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor],
         max_fps: 30.0,
@@ -132,7 +132,7 @@ pub static REGISTRY: &[Entry] = &[
         // The long-report HID++ collection.
         matches: hid(0x046d, 0xc08b, 1, 0xff00, 0x0002),
         protocol: Protocol::LogitechColorLeds,
-        status: Status::Experimental(MOUSE_UNTESTED),
+        status: Status::Verified,
         zones: two_zone_mouse,
         exit_actions: &[
             ExitKind::Release,
@@ -142,10 +142,10 @@ pub static REGISTRY: &[Entry] = &[
         ],
         max_fps: 30.0,
     },
-    gaming_trio("GeForce RTX 5090 Gaming Trio OC", 0x2b85, 0x5303),
-    gaming_trio("GeForce RTX 5080 Gaming Trio OC", 0x2c02, 0x5315),
-    gaming_trio("GeForce RTX 5070 Ti Gaming Trio OC", 0x2c05, 0x5315),
-    gaming_trio("GeForce RTX 5070 Gaming Trio", 0x2f04, 0x5322),
+    gaming_trio("GeForce RTX 5090 Gaming Trio OC", 0x2b85, 0x5303, Status::Verified),
+    gaming_trio("GeForce RTX 5080 Gaming Trio OC", 0x2c02, 0x5315, CARD_UNTESTED),
+    gaming_trio("GeForce RTX 5070 Ti Gaming Trio OC", 0x2c05, 0x5315, CARD_UNTESTED),
+    gaming_trio("GeForce RTX 5070 Gaming Trio", 0x2f04, 0x5322, CARD_UNTESTED),
     Entry {
         name: "Aura LED Controller",
         manufacturer: "ASUS",

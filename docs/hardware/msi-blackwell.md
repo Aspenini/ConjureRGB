@@ -4,7 +4,7 @@
 | --- | --- |
 | Driver | `msi-blackwell`, [`msi.rs`](../../crates/rgb-backends/src/msi.rs) |
 | Devices | PCI `10DE:2B85` `1462:5303` (5090), `10DE:2C02` `1462:5315` (5080), `10DE:2C05` `1462:5315` (5070 Ti), `10DE:2F04` `1462:5322` (5070) |
-| Status | Experimental |
+| Status | RTX 5090 verified; the others experimental |
 | Sources | OpenRGB (`MSIGPUv2Controller`) and SignalRGB's shipped plug-in |
 
 The two sources agree on the cards, the controller's address and the meaning of register `46`.
@@ -39,9 +39,8 @@ LEDs 0 to 2 are the logo and 3 to 5 the fan strips.
 
 ## Tested so far
 
-On 2026-12-27 the driver ran for 15 seconds on one RTX 5090 Gaming Trio OC, and NVIDIA's driver
-accepted every write. The controller does not answer, so only a look at the card can tell whether the
-colors were right. That has not been recorded yet. The other three cards are untested.
+On one RTX 5090 Gaming Trio OC, in December 2026: the colors matched the preview in the window, and
+every exit action did what it says. The other three cards are untested.
 
 ## Limits
 

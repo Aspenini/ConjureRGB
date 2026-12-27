@@ -9,15 +9,17 @@ Effects are plain `.rexf` files, an open format specified in [`spec/rexf`](spec/
 
 | Hardware | Status |
 | --- | --- |
-| Logitech G502 HERO | Experimental |
-| MSI GeForce RTX 5070, 5070 Ti, 5080 and 5090 Gaming Trio | Experimental |
+| Logitech G502 HERO | Verified |
+| MSI GeForce RTX 5090 Gaming Trio OC | Verified |
+| MSI GeForce RTX 5070, 5070 Ti and 5080 Gaming Trio | Experimental |
 | Other devices that follow the HID LampArray standard (Windows Dynamic Lighting) | Experimental |
 | ASUS Aura controller `0B05:1CD2` (ROG Strix B850 and similar boards) | Recognized, not supported |
 | Keyboards with the Sonix controller `0C45:652F` | Recognized, not supported |
 
-"Experimental" means the protocol is known but this program has not been confirmed on that
-hardware. Such a driver runs only after you confirm it. [`docs/hardware`](docs/hardware/README.md)
-gives the sources, limits and safety notes for each.
+"Verified" means someone has confirmed the driver on that exact model. "Experimental" means the
+protocol is known but this program has not been confirmed on that hardware; such a driver runs only
+after you confirm it. [`docs/hardware`](docs/hardware/README.md) gives the sources, limits and safety
+notes for each.
 
 ## Using it
 
