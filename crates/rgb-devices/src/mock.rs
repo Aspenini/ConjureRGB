@@ -1,5 +1,6 @@
 //! Simulated devices: everything but the hardware, for tests and for working on the interface.
 
+use rgb_core::hardware::*;
 use rgb_core::*;
 use std::sync::{Arc, Mutex};
 
@@ -100,6 +101,45 @@ impl Sensor for MockSensor {
                     .into();
             }
         }
+    }
+}
+
+/// A PC with a keyboard that is not known and a mouse that can be asked.
+pub fn survey(ask: bool) -> Hardware {
+    let device = |id: &str, name: &str, next| UsbDevice {
+        id: id.into(),
+        revision: "0100".into(),
+        name: name.into(),
+        entry: None,
+        next,
+        interfaces: Vec::new(),
+        collections: Vec::new(),
+        asked: None,
+    };
+    let mut mouse = device("1234:0002", "Talkative Mouse", Next::Ask);
+    if ask {
+        mouse.next = Next::Known;
+        let protocol = "simulated".into();
+        mouse.asked = Some(Asked { protocol, lights: true, exchanges: Vec::new() });
+    }
+    let card = Graphics {
+        id: "1234:0004 1234:0005".into(),
+        name: "Unknown Graphics Card".into(),
+        entry: None,
+        next: Next::LookUp,
+    };
+    Hardware {
+        kind: KIND.into(),
+        version: VERSION,
+        windows: "0".into(),
+        board: Board { name: "Simulated".into(), ..Board::default() },
+        usb: vec![
+            device("1234:0001", "Mystery Keyboard", Next::Record),
+            mouse,
+            device("1234:0003", "Memory Stick", Next::Unlikely),
+        ],
+        graphics: vec![card],
+        ..Hardware::default()
     }
 }
 

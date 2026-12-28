@@ -4,9 +4,10 @@ pub mod devices;
 pub mod editor;
 pub mod lifecycle;
 pub mod lighting;
+pub mod report;
 pub mod settings;
 
-use crate::state::{ColorTarget, Engine, Page, State};
+use crate::state::{ColorTarget, Engine, Page, State, Update};
 use crate::theme::{self, PAGE, TITLEBAR};
 use rune::{Color, Cx, El, ScrollSpec, TextStyle, Transition, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, ColorPicker, Dialog, Kit, Slider};
@@ -24,6 +25,7 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     }
     lighting::confirm_delete(s, &k, &mut layer);
     settings::confirm_delete(s, &k, &mut layer);
+    settings::confirm_update(s, &k, &mut layer);
     let body = col()
         .w_full()
         .h_full()
@@ -79,8 +81,25 @@ fn titlebar(s: &State, cx: &Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
                 .child(tab(Page::Settings, "Settings")),
         )
         .child(el().grow(1.0))
+        .children(update(s, k))
         .child(engine_state(s, k))
         .children(profile(s, k, layer))
+}
+
+/// A newer version, once one was found.
+fn update(s: &State, k: &Kit) -> Option<El> {
+    match &s.update {
+        Update::Found(release) => Some(
+            Button::new(format!("Update to {}", release.version))
+                .on_press(|s: &mut State, tx: &mut Tx| s.offer_update(tx))
+                .build(k)
+                .key("update"),
+        ),
+        Update::Loading(_, percent) => {
+            Some(muted(k, format!("Downloading the update, {percent}%")).key("update-progress"))
+        }
+        _ => None,
+    }
 }
 
 /// Switches profiles, once there is more than one.

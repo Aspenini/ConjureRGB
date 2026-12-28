@@ -1,11 +1,13 @@
 //! Made-up states for snapshots and tests. Compiled for tests and the `scenes` feature only.
 
-use crate::state::{ColorTarget, Colors, Engine, Page, State};
+use crate::link::News;
+use crate::state::{ColorTarget, Colors, Engine, Page, State, Update};
 use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
 use rgb_core::ipc::{ColorTest, DeviceState, DeviceStatus, EffectEntry, TestColor};
 use rgb_core::{Backend, Listen, Live, Rgb, SoundApp};
 use rgb_devices::mock::MockBackend;
 use rgb_effects::Library;
+use rune::Tx;
 
 #[cfg_attr(not(feature = "scenes"), allow(unused_imports))]
 use crate::editor::{Kind, new_layer};
@@ -106,11 +108,28 @@ pub const SCENES: &[Scene] = &[
         fill(s, Page::Devices);
         s.select("mock:keyboard");
     }),
+    ("report", |s| {
+        fill(s, Page::Devices);
+        report(s);
+        s.report_about(&["1234:0001".into()], true);
+    }),
+    ("report-all", |s| {
+        fill(s, Page::Devices);
+        report(s);
+        let all = rgb_devices::mock::survey(false);
+        let all: Vec<String> = all.unsupported().into_iter().map(Into::into).collect();
+        s.report_about(&all, true);
+    }),
     ("confirm", |s| {
         fill(s, Page::Devices);
         s.toggle_device("mock:motherboard");
     }),
     ("settings", |s| fill(s, Page::Settings)),
+    ("update", |s| {
+        fill(s, Page::Lighting);
+        s.update = Update::Found(rgb_platform_windows::update::Release::made_up());
+        s.confirm_update = true;
+    }),
     ("lost", |s| {
         fill(s, Page::Devices);
         s.status.devices.clear();
@@ -124,6 +143,13 @@ pub fn edit(s: &mut State) {
     let current = s.status.lighting.effect.clone();
     s.effects.iter_mut().filter(|e| e.id == current).for_each(|e| e.built_in = false);
     s.edit_effect();
+}
+
+/// Starts a hardware report, as if the engine had listed the simulated hardware.
+pub fn report(s: &mut State) {
+    s.start_report(None);
+    let listed = News::Hardware(Ok(Box::new(rgb_devices::mock::survey(false))));
+    s.hear(listed, &mut Tx::default());
 }
 
 /// As if the engine had these readings.

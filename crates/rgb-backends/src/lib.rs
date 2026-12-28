@@ -5,15 +5,17 @@
 //! hardware. The transport (`windows`) finds devices and moves those bytes.
 //!
 //! Detection reads only what Windows already knows. Nothing is sent to a device until the user
-//! has enabled it.
+//! has enabled it, apart from the [`questions`] of a hardware report, if the user wants them asked.
 
 pub mod asus_neo;
 pub mod lamp_array;
 pub mod logitech;
 pub mod msi;
+pub mod questions;
 #[cfg(windows)]
 mod windows;
 
+use rgb_core::hardware::Hardware;
 use rgb_core::{Backend, DeviceError};
 use std::time::Duration;
 
@@ -27,6 +29,18 @@ pub fn all() -> Vec<Box<dyn Backend>> {
     ];
     #[cfg(not(windows))]
     Vec::new()
+}
+
+/// What this PC says about its lighting hardware. With `ask`, some devices that have no driver here
+/// are asked about their lights.
+pub fn survey(ask: bool) -> Hardware {
+    #[cfg(windows)]
+    return windows::survey(ask);
+    #[cfg(not(windows))]
+    {
+        let _ = ask;
+        Hardware::default()
+    }
 }
 
 /// Input and output reports of one HID collection. Reports start with their id.

@@ -7,7 +7,9 @@
   different mainboards share a controller, the board's name and the USB revision must match too.
 - Finding devices sends them nothing. HID collections are opened without read or write access, and
   graphics cards are read from Windows' device list.
-- Nothing is sent until you switch a device on. An experimental driver also asks for confirmation.
+- Nothing is sent until you switch a device on. An experimental driver also asks for confirmation. The
+  one exception is a [hardware report](reports.md), which can put a few questions to devices without a
+  driver, if you want that. They change nothing.
 - A driver checks that the device answers as documented before it changes anything, where the
   protocol can answer. If it does not, the driver stops.
 - Only lighting commands exist in the code. There is none for firmware, BIOS, voltages, clocks,
@@ -26,6 +28,8 @@
 | [`asus-neo`](asus-aura.md) | Logo and ARGB headers of the ROG Strix B850-F Gaming WiFi7 Neo | Experimental |
 | none | [ASUS Aura `0B05:1CD2`](asus-aura.md) on other boards | Not supported |
 | none | [Sonix keyboard `0C45:652F`](sonix-keyboard.md) | Not supported |
+
+To have another device supported, make a [hardware report](reports.md).
 
 A driver becomes *verified* when colors, zones and every exit action have been checked by eye on that
 exact model. Until then its registry entry says `Experimental`.

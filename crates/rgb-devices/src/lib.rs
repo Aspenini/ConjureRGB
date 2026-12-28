@@ -3,4 +3,5 @@
 #![forbid(unsafe_code)]
 
 pub mod mock;
+pub mod recording;
 pub mod registry;

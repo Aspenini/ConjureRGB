@@ -5,6 +5,7 @@
 
 pub mod config;
 mod device;
+pub mod hardware;
 pub mod ipc;
 mod live;
 mod log;
@@ -13,7 +14,7 @@ mod paths;
 pub use device::*;
 pub use live::{Analyzer, Listen, Live, Sense, Sensor, SoundApp};
 pub use log::{LogLevel, Logger};
-pub use paths::{HOME_VARIABLE, Paths, stable_hash};
+pub use paths::{HOME_VARIABLE, PORTABLE_MARK, Paths, stable_hash};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

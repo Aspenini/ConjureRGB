@@ -1,5 +1,6 @@
 use crate::worker::{Event, Worker};
 use rgb_core::config::{Config, DevicePrefs, Lifecycle, Settings, WakeAction};
+use rgb_core::hardware::Hardware;
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_effects::{Clock, Correction, Layout, Library, Player};
@@ -33,6 +34,8 @@ pub struct Environment {
     pub sensors: OpenSensor,
     /// The apps whose sound could be followed.
     pub sound_apps: Box<dyn Fn() -> Vec<SoundApp> + Send + Sync>,
+    /// Describes the PC's hardware for a report. Sends questions to devices only if told to.
+    pub survey: Box<dyn Fn(bool) -> Hardware + Send + Sync>,
     /// Adds or removes the login entry.
     pub start_at_login: Box<dyn Fn(bool) -> Result<(), String> + Send + Sync>,
 }
@@ -870,6 +873,15 @@ impl Shared {
             Request::SoundApps => {
                 return Ok(Response::SoundApps { apps: (self.environment.sound_apps)() });
             }
+            Request::Hardware { ask } => {
+                self.log.info(format_args!("hardware report, devices asked: {ask}"));
+                let report = Box::new(Hardware {
+                    app: env!("CARGO_PKG_VERSION").into(),
+                    software: (self.environment.conflicts)(),
+                    ..(self.environment.survey)(*ask)
+                });
+                return Ok(Response::Hardware { report });
+            }
             Request::SetSettings { settings } => {
                 self.apply_start_at_login(settings)?;
                 None
@@ -900,7 +912,9 @@ impl Shared {
                 return Ok(Response::Effects { effects: effects.collect() });
             }
             Request::Quit => return Ok(Response::Ok),
-            Request::Diagnostics | Request::SoundApps => unreachable!("answered above"),
+            Request::Diagnostics | Request::SoundApps | Request::Hardware { .. } => {
+                unreachable!("answered above")
+            }
             Request::SetLighting { mut change } => {
                 if let Some(name) = &change.effect {
                     let found = state.library.find(name).ok_or("there is no such effect")?;

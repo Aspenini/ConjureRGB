@@ -1,13 +1,14 @@
 //! The window, driven as a user would, without a screen or an engine.
 
-use crate::demo::{edit, fill, follow};
+use crate::demo::{edit, fill, follow, report};
 use crate::editor::{Kind, stops};
 use crate::link::News;
-use crate::state::{Colors, Page, State};
+use crate::state::{Colors, Page, State, Update};
 use crate::views;
 use rgb_core::config::Playback;
 use rgb_core::ipc::{DeviceState, LightingChange, TestColor};
 use rgb_core::{Listen, Live, SoundApp, Support};
+use rgb_platform_windows::update::Release;
 use rune::{Env, Runtime, Tx};
 
 type Window = Runtime<State>;
@@ -492,6 +493,109 @@ fn the_color_test_is_shown_and_ends_when_left() {
         assert_eq!(testing(&window), Some(TestColor::Red), "it can be tuned meanwhile");
         leave(&mut window);
         assert_eq!(testing(&window), None, "{way}");
+    }
+}
+
+#[test]
+fn a_hardware_report_asks_for_what_the_device_needs() {
+    let mut window = open(Page::Devices);
+    click(&mut window, "report-missing");
+    assert!(is_shown(&window, "report") && !is_shown(&window, "report-note"), "still looking");
+    report(&mut window.state);
+    settle(&mut window);
+    let ready = |w: &Window| w.state.reporting.as_ref().unwrap().is_ready();
+    assert!(!ready(&window), "it is about nothing yet");
+    assert!(!is_shown(&window, "report-recording"));
+
+    let about = |w: &Window| w.state.reporting.as_ref().unwrap().about.clone();
+    let name = |w: &Window| w.state.reporting.as_ref().unwrap().file_name();
+
+    // All unsupported ones, keyboard, mouse, card and memory stick.
+    choose(&mut window, "report-device", 0, 5);
+    assert_eq!(about(&window), ["1234:0001", "1234:0002", "1234:0004 1234:0005"]);
+    assert!(ready(&window) && !is_shown(&window, "report-recording"));
+    assert_eq!(name(&window), "conjure-hardware-3-devices.json");
+    // Only the memory stick is left to add.
+    choose(&mut window, "report-device", 0, 1);
+    assert_eq!(about(&window).len(), 4);
+    for id in ["1234:0002", "1234:0003", "1234:0004 1234:0005"] {
+        click(&mut window, &format!("report-remove-{id}"));
+    }
+    assert_eq!(about(&window), ["1234:0001"]);
+    assert!(ready(&window) && is_shown(&window, "report-recording"));
+    let says = |w: &Window, text: &str| format!("{:?}", w.accessibility_tree()).contains(text);
+    assert!(says(&window, "Send the report as it is first"));
+    window.state.reporting.as_mut().unwrap().recording = Some("keyboard.pcapng".into());
+    settle(&mut window);
+    assert!(is_shown(&window, "report-unrecord"));
+    // All unsupported ones, mouse, card and memory stick.
+    choose(&mut window, "report-device", 2, 4);
+    assert!(!is_shown(&window, "report-recording"), "a recording is of one device");
+    assert!(window.state.reporting.as_ref().unwrap().recording.is_none());
+    click(&mut window, "report-remove-1234:0001");
+    assert!(!is_shown(&window, "report-recording"), "cards cannot be recorded");
+    assert_eq!(name(&window), "conjure-hardware-1234-0004-1234-0005.json");
+
+    window.state.save_report("report.json".into());
+    assert!(!ready(&window), "one at a time");
+    window.state.hear(News::ReportSaved(Err("the disk is full".into())), &mut Tx::default());
+    assert!(ready(&window), "nothing that was typed is lost");
+    window.state.save_report("report.json".into());
+    window.state.hear(News::ReportSaved(Ok(())), &mut Tx::default());
+    settle(&mut window);
+    assert!(!is_shown(&window, "report"));
+}
+
+#[test]
+fn an_unsupported_device_can_be_reported_from_its_page() {
+    let mut window = open(Page::Devices);
+    window.state.select("mock:keyboard");
+    settle(&mut window);
+    let device = window.state.status.devices.iter_mut().find(|d| d.info.id == "mock:keyboard");
+    device.unwrap().info.hardware_id = "USB 1234:0001".into();
+    click(&mut window, "report-this");
+    let listed = News::Hardware(Ok(Box::new(rgb_devices::mock::survey(false))));
+    window.state.hear(listed, &mut Tx::default());
+    assert_eq!(window.state.reporting.as_ref().unwrap().about, ["1234:0001"]);
+    window.state.select(MOUSE);
+    settle(&mut window);
+    assert!(!is_shown(&window, "report"));
+}
+
+#[test]
+fn an_update_is_installed_only_after_a_yes() {
+    let mut window = open(Page::Lighting);
+    assert!(!is_shown(&window, "update"));
+    let found = || News::Update { asked: false, result: Ok(Some(Release::made_up())) };
+    window.state.hear(found(), &mut Tx::default());
+
+    // A copy that was not installed leads to the page.
+    window.state.installed = false;
+    settle(&mut window);
+    click(&mut window, "update");
+    assert!(!window.state.confirm_update);
+
+    window.state.installed = true;
+    settle(&mut window);
+    click(&mut window, "update");
+    assert!(window.state.confirm_update && matches!(window.state.update, Update::Found(_)));
+    window.state.install_update();
+    window.state.hear(News::UpdateLoaded(40), &mut Tx::default());
+    settle(&mut window);
+    assert!(matches!(window.state.update, Update::Loading(_, 40)));
+    assert!(is_shown(&window, "update-progress") && !is_shown(&window, "update"));
+    window.state.hear(News::UpdateStarted(Err("no".into())), &mut Tx::default());
+    settle(&mut window);
+    assert!(is_shown(&window, "update"), "it can be tried again");
+}
+
+#[test]
+fn not_reaching_github_is_only_said_if_asked() {
+    let mut window = open(Page::Settings);
+    for asked in [false, true] {
+        let news = News::Update { asked, result: Err("offline".into()) };
+        window.state.hear(news, &mut Tx::default());
+        assert_eq!(window.state.notice.is_some(), asked);
     }
 }
 

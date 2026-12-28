@@ -75,6 +75,8 @@ pub struct Settings {
     /// Close ASUS's lighting service whenever it runs. The one exception to leaving other
     /// programs alone, and only at the user's wish.
     pub close_aura: bool,
+    /// Look for a newer version when the window opens. The one use of the network.
+    pub check_updates: bool,
     pub lifecycle: Lifecycle,
     pub log_level: LogLevel,
     pub appearance: Appearance,
@@ -219,6 +221,7 @@ impl Default for Settings {
             background: true,
             start_at_login: false,
             close_aura: false,
+            check_updates: true,
             lifecycle: Lifecycle::default(),
             log_level: LogLevel::Normal,
             appearance: Appearance::System,

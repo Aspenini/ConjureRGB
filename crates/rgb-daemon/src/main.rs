@@ -78,6 +78,11 @@ mod windows {
             notify: Box::new(shell::notify),
             sensors,
             sound_apps: Box::new(apps::list),
+            survey: if simulate {
+                Box::new(rgb_devices::mock::survey)
+            } else {
+                Box::new(rgb_backends::survey)
+            },
             start_at_login: Box::new(move |on| {
                 if isolated {
                     return Err("this instance uses its own folder".into());

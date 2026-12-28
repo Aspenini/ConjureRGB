@@ -47,7 +47,7 @@ pub enum Onboard {
     Second,
 }
 
-const HEADERS: [Header; 3] = [Header::One, Header::Two, Header::Three];
+pub(crate) const HEADERS: [Header; 3] = [Header::One, Header::Two, Header::Three];
 const ONBOARD: [Onboard; 2] = [Onboard::First, Onboard::Second];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

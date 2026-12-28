@@ -115,6 +115,7 @@ fn start_with(name: &str, bus: &Bus, close_aura: CloseAura, notify: Notify) -> E
         notify,
         sensors: Box::new(|sense, _| Box::new(MockSensor::new(sense))),
         sound_apps: Box::new(Vec::new),
+        survey: Box::new(rgb_devices::mock::survey),
         start_at_login: Box::new(|_| Ok(())),
     });
     wait("the first scan", || !status(&engine).scanning);

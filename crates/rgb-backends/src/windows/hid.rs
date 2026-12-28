@@ -3,6 +3,7 @@
 use crate::Reports;
 use crate::asus_neo;
 use crate::lamp_array::{Attributes, Lamps, USAGE_PAGE};
+use rgb_core::hardware::{Direction, Field};
 use rgb_core::{DeviceError, Rgb};
 use rgb_devices::registry::{HidId, PciMatch};
 use std::ptr::{null, null_mut};
@@ -34,7 +35,7 @@ impl Interface {
     }
 }
 
-struct DeviceSet(HDEVINFO);
+pub(super) struct DeviceSet(pub(super) HDEVINFO);
 
 impl Drop for DeviceSet {
     fn drop(&mut self) {
@@ -183,6 +184,73 @@ fn inspect(path: Vec<u16>) -> Option<Interface> {
     })
 }
 
+/// What the reports of a collection are made of, as Windows' parser understood the device's
+/// description of itself. Nothing is sent to the device.
+pub fn fields(i: &Interface) -> Vec<Field> {
+    let Some(data) = open_file(&i.path, 0, 0).ok().and_then(|f| Preparsed::of(&f)) else {
+        return Vec::new();
+    };
+    let mut caps = HIDP_CAPS::default();
+    // SAFETY: the data and the out pointer are valid.
+    if unsafe { HidP_GetCaps(data.0, &mut caps) } != HIDP_STATUS_SUCCESS {
+        return Vec::new();
+    }
+    let kinds = [
+        (Direction::Input, HidP_Input, caps.NumberInputValueCaps, caps.NumberInputButtonCaps),
+        (Direction::Output, HidP_Output, caps.NumberOutputValueCaps, caps.NumberOutputButtonCaps),
+        (
+            Direction::Feature,
+            HidP_Feature,
+            caps.NumberFeatureValueCaps,
+            caps.NumberFeatureButtonCaps,
+        ),
+    ];
+    // For a single usage the second number is reserved.
+    let usage = |is_range: bool, range: [u16; 2]| match range {
+        [first, last] if is_range && first != last => format!("{first:04X}-{last:04X}"),
+        [first, _] => format!("{first:04X}"),
+    };
+    let mut found = Vec::new();
+    for (direction, kind, mut values, mut buttons) in kinds {
+        let mut list = vec![HIDP_VALUE_CAPS::default(); values.into()];
+        // SAFETY: the list has room for as many entries as `values` says.
+        let status = unsafe { HidP_GetValueCaps(kind, list.as_mut_ptr(), &mut values, data.0) };
+        if status == HIDP_STATUS_SUCCESS {
+            found.extend(list.iter().take(values.into()).map(|c| {
+                // SAFETY: any bits are valid numbers in both forms of the union.
+                let range = unsafe { [c.Anonymous.Range.UsageMin, c.Anonymous.Range.UsageMax] };
+                Field {
+                    direction,
+                    report: format!("{:02X}", c.ReportID),
+                    usage_page: format!("{:04X}", c.UsagePage),
+                    usage: usage(c.IsRange, range),
+                    bits: c.BitSize,
+                    count: c.ReportCount,
+                }
+            }));
+        }
+        let mut list = vec![HIDP_BUTTON_CAPS::default(); buttons.into()];
+        // SAFETY: the list has room for as many entries as `buttons` says.
+        let status = unsafe { HidP_GetButtonCaps(kind, list.as_mut_ptr(), &mut buttons, data.0) };
+        if status == HIDP_STATUS_SUCCESS {
+            found.extend(list.iter().take(buttons.into()).map(|c| {
+                // SAFETY: any bits are valid numbers in both forms of the union.
+                let range = unsafe { [c.Anonymous.Range.UsageMin, c.Anonymous.Range.UsageMax] };
+                let several = if c.IsRange { range[1].saturating_sub(range[0]) + 1 } else { 1 };
+                Field {
+                    direction,
+                    report: format!("{:02X}", c.ReportID),
+                    usage_page: format!("{:04X}", c.UsagePage),
+                    usage: usage(c.IsRange, range),
+                    bits: 1,
+                    count: several.max(c.ReportCount),
+                }
+            }));
+        }
+    }
+    found
+}
+
 /// `\\?\hid#vid_046d&pid_c08b&mi_01&col05#…` is interface 1.
 fn interface_number(path: &str) -> Option<u8> {
     let path = path.to_ascii_lowercase();
@@ -224,7 +292,7 @@ pub fn pci_devices() -> Result<Vec<(PciMatch, String)>, String> {
 }
 
 /// `PCI\VEN_10DE&DEV_2B85&SUBSYS_53031462&REV_A1\4&…`
-fn parse_pci(id: &str) -> Option<(PciMatch, String)> {
+pub(super) fn parse_pci(id: &str) -> Option<(PciMatch, String)> {
     let mut parts = id.split('\\');
     let (_, ids, place) = (parts.next()?, parts.next()?, parts.next()?);
     let field = |name: &str, from: usize| {
@@ -345,12 +413,24 @@ impl asus_neo::Port for BoardPort {
     }
 }
 
-/// The mainboard's product name, which Windows copies from the firmware when it starts. Empty if
-/// there is none.
+/// Where Windows keeps what the firmware says about the PC, copied when it starts.
+pub const FIRMWARE: &str = r"HARDWARE\DESCRIPTION\System\BIOS";
+
+/// The mainboard's product name. Empty if there is none.
 pub fn board_name() -> String {
+    machine_text(FIRMWARE, "BaseBoardProduct")
+}
+
+/// The text up to the first zero.
+pub fn text(units: &[u16]) -> String {
+    let end = units.iter().position(|c| *c == 0).unwrap_or(units.len());
+    String::from_utf16_lossy(&units[..end]).trim().into()
+}
+
+/// A text about this PC from the registry. Empty if there is none.
+pub fn machine_text(key: &str, value: &str) -> String {
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
-    let key = wide(r"HARDWARE\DESCRIPTION\System\BIOS");
-    let value = wide("BaseBoardProduct");
+    let (key, value) = (wide(key), wide(value));
     let mut name = [0u16; 128];
     let mut size = size_of_val(&name) as u32;
     // SAFETY: the strings end in a zero, and `size` is the size of `name` in bytes.
@@ -365,11 +445,7 @@ pub fn board_name() -> String {
             &mut size,
         )
     };
-    if status != ERROR_SUCCESS {
-        return String::new();
-    }
-    let end = name.iter().position(|c| *c == 0).unwrap_or(name.len());
-    String::from_utf16_lossy(&name[..end]).trim().into()
+    if status == ERROR_SUCCESS { text(&name) } else { String::new() }
 }
 
 /// The feature reports of a LampArray. Report ids and layouts differ between devices, so

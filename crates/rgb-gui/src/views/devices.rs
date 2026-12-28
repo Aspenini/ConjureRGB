@@ -1,5 +1,5 @@
 use super::lighting::percent;
-use super::{ask, heading, lifecycle, muted, scroller, setting, slider, strong};
+use super::{ask, heading, lifecycle, muted, report, scroller, setting, slider, strong};
 use crate::finder::Finder;
 use crate::icons;
 use crate::state::{Engine, State};
@@ -17,9 +17,10 @@ pub const PICTURE: (f32, f32) = (520.0, 112.0);
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     confirm(s, k, layer);
     let selected = s.selected.as_ref().and_then(|id| s.device(id));
-    let detail = match selected {
-        Some(d) => details(s, k, layer, d),
-        None => el(),
+    let detail = match (&s.reporting, selected) {
+        (Some(r), _) => report::view(s, k, layer, r),
+        (None, Some(d)) => details(s, k, layer, d),
+        (None, None) => el(),
     };
     let lower = row()
         .w_full()
@@ -102,7 +103,17 @@ fn list(s: &State, k: &Kit) -> El {
                 .child(rescan),
         )
         .children(empty.map(|e| el().px(8.0).child(e.w(LIST - 16.0))))
-        .children(devices.into_iter().map(|d| device_row(s, k, d)));
+        .children(devices.into_iter().map(|d| device_row(s, k, d)))
+        .child(
+            row().w_full().pt(12.0).pl(8.0).child(
+                Button::new("Report a missing device")
+                    .variant(ButtonVariant::GhostMuted)
+                    .disabled(!s.is_connected())
+                    .on_press(|s: &mut State| s.start_report(None))
+                    .build(k)
+                    .key("report-missing"),
+            ),
+        );
     scroller("device-list", k, content).w(LIST)
 }
 
@@ -119,7 +130,8 @@ fn state_label(d: &DeviceStatus) -> String {
 }
 
 fn device_row(s: &State, k: &Kit, d: &DeviceStatus) -> El {
-    let (info, on) = (&d.info, s.selected.as_ref() == Some(&d.info.id));
+    let info = &d.info;
+    let on = s.reporting.is_none() && s.selected.as_ref() == Some(&info.id);
     let ink = if info.is_supported() { k.c.text_base } else { k.c.text_muted };
     let (select, toggle) = (info.id.clone(), info.id.clone());
     let switch = info.is_supported().then(|| {
@@ -209,7 +221,14 @@ fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
     let body = body.child(header);
     let body = match (&info.support, &d.state) {
         (Support::Unsupported { reason }, _) => {
-            return body.child(muted(k, reason.clone())).child(facts(k, d));
+            let id = info.id.clone();
+            let help = Button::new("Help to support it")
+                .disabled(!s.is_connected())
+                .on_press(move |s: &mut State| s.start_report(Some(&id)))
+                .build(k)
+                .key("report-this");
+            let help = row().child(help);
+            return body.child(muted(k, reason.clone())).child(help).child(facts(k, d));
         }
         (_, DeviceState::Failed { message }) => body.child(muted(
             k,

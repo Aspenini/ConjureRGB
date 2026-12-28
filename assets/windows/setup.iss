@@ -48,6 +48,8 @@ Name: "{autodesktop}\{#App}"; Filename: "{app}\ConjureRGB.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\ConjureRGB.exe"; Description: "Open {#App}"; Flags: postinstall nowait skipifsilent
+; The window started this to update itself, and closed.
+Filename: "{app}\ConjureRGB.exe"; Flags: nowait; Check: IsUpdate
 
 [Code]
 // The engine may have been started from another folder, such as an unpacked portable copy. It is
@@ -66,6 +68,11 @@ begin
   if not StopEngine(ExpandConstant('{tmp}\conjure.exe')) then
     Result := 'ConjureRGB is running and did not quit. Quit it from its icon in the ' +
       'notification area, then try again.';
+end;
+
+function IsUpdate: Boolean;
+begin
+  Result := ExpandConstant('{param:UPDATE|0}') = '1';
 end;
 
 // An instance with a folder of its own is not the one that starts at sign-in.

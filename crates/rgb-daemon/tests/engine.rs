@@ -62,6 +62,7 @@ impl Rig {
             sound_apps: Box::new(|| {
                 vec![SoundApp { file: "Player.exe".into(), name: "Player".into() }]
             }),
+            survey: Box::new(rgb_devices::mock::survey),
             sensors: Box::new(move |sense, listen| {
                 if sense == Sense::Sound {
                     chosen.lock().unwrap().push(listen.clone());
@@ -124,6 +125,22 @@ impl Rig {
 
 fn device<'a>(status: &'a Status, id: &str) -> &'a DeviceStatus {
     status.devices.iter().find(|d| d.info.id == id).unwrap()
+}
+
+#[test]
+fn devices_are_asked_only_if_the_user_wants_that() {
+    let rig = Rig::new("hardware");
+    let survey = |ask| match rig.engine.handle(Request::Hardware { ask }) {
+        Response::Hardware { report } => *report,
+        other => panic!("{other:?}"),
+    };
+    assert!(survey(false).usb.iter().all(|d| d.asked.is_none()));
+    let report = survey(true);
+    assert!(report.usb.iter().any(|d| d.asked.is_some()));
+    assert_eq!(report.app, env!("CARGO_PKG_VERSION"));
+    let (mut wire, sent) = (Vec::new(), Response::Hardware { report: Box::new(report) });
+    send(&mut wire, &sent).unwrap();
+    assert_eq!(receive::<Response>(&mut wire.as_slice()).unwrap(), Some(sent));
 }
 
 fn effect(id: &str) -> LightingChange {

@@ -5,15 +5,18 @@
 
 use crate::editor::{self, Editor};
 use crate::finder::{Finder, Next};
-use crate::link::{Link, Message, News};
+use crate::link::{Draft, Link, Message, News};
 use crate::preview::{Preview, swatch};
 use rexf::Value;
 use rgb_core::config::{DevicePrefs, Playback, Settings};
+use rgb_core::hardware::Hardware;
 use rgb_core::ipc::*;
 use rgb_core::*;
+use rgb_platform_windows::update::{self, Release};
 use rune::{ColorScheme, Pixels, TextEdit, Tx, tok::motion};
 use rune_kit::Hsv;
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 /// The effect for the colors of a picture.
@@ -64,6 +67,53 @@ pub struct Naming {
     pub text: TextEdit,
 }
 
+/// A hardware report being put together.
+pub struct Reporting {
+    /// What there is to report. `None` until the engine has looked.
+    pub hardware: Option<Box<Hardware>>,
+    /// Ids of the devices it is about.
+    pub about: Vec<String>,
+    pub note: TextEdit,
+    /// Whether devices may be asked about their lights.
+    pub ask: bool,
+    pub recording: Option<PathBuf>,
+    pub saving: bool,
+}
+
+impl Reporting {
+    /// A recording is of one device, and only USB can be recorded.
+    pub fn can_be_recorded(&self) -> bool {
+        let Some(hardware) = &self.hardware else { return false };
+        matches!(self.about.as_slice(), [id] if hardware.device(id).is_some())
+    }
+
+    /// Whether it says what it is about.
+    pub fn is_ready(&self) -> bool {
+        let described = !self.about.is_empty() || !self.note.text.trim().is_empty();
+        self.hardware.is_some() && described && !self.saving
+    }
+
+    pub fn file_name(&self) -> String {
+        let about = match self.about.as_slice() {
+            [] => "other".into(),
+            [id] => id.to_lowercase().replace([':', ' '], "-"),
+            several => format!("{}-devices", several.len()),
+        };
+        format!("conjure-hardware-{about}.json")
+    }
+}
+
+/// What is known about a newer version.
+pub enum Update {
+    Unknown,
+    Checking,
+    /// This is the newest one.
+    None,
+    Found(Release),
+    /// It is being loaded; how much is there, in percent.
+    Loading(Release, u8),
+}
+
 /// An effect that was just made and is to be edited.
 struct Starting {
     /// Its id, once the engine has told it.
@@ -102,6 +152,7 @@ pub struct State {
     pub deleting_profile: Option<String>,
     /// The search for the number of LEDs on a header.
     pub finder: Option<Finder>,
+    pub reporting: Option<Reporting>,
     pub notice: Option<Notice>,
     pub dropping: bool,
     pub preview: Preview,
@@ -112,6 +163,11 @@ pub struct State {
     pub swatches: BTreeMap<String, Pixels>,
     /// Windows is asking for permission to close ASUS's lighting service.
     pub asking_aura: bool,
+    pub update: Update,
+    /// Whether this copy can be replaced by an installer.
+    pub installed: bool,
+    /// The user is asked whether to install the newer version.
+    pub confirm_update: bool,
     sent: u64,
 }
 
@@ -148,6 +204,7 @@ impl Default for State {
             naming: None,
             deleting_profile: None,
             finder: None,
+            reporting: None,
             notice: None,
             dropping: false,
             preview: Preview::new(),
@@ -155,6 +212,9 @@ impl Default for State {
             sound_apps: Vec::new(),
             swatches: BTreeMap::new(),
             asking_aura: false,
+            update: Update::Unknown,
+            installed: update::can_install(),
+            confirm_update: false,
             sent: 0,
         }
     }
@@ -183,6 +243,12 @@ impl State {
                     return true;
                 }
                 self.engine = Engine::Connected;
+                if matches!(self.update, Update::Unknown)
+                    && !connected
+                    && status.settings.check_updates
+                {
+                    self.check_update(false);
+                }
                 let same = connected
                     && status.revision == self.status.revision
                     && status.effects_revision == self.status.effects_revision;
@@ -268,6 +334,55 @@ impl State {
                     }
                 }
             }
+            News::Hardware(Ok(hardware)) => {
+                let Some(r) = &mut self.reporting else { return false };
+                // A device picked in the list may go by another id here, or not be there.
+                r.about.retain(|id| hardware.subjects().iter().any(|(known, ..)| known == id));
+                r.hardware = Some(hardware);
+            }
+            News::Hardware(Err(e)) => {
+                self.reporting = None;
+                self.say(format!("The hardware could not be listed: {e}"), true, tx);
+            }
+            News::ReportSaved(Ok(())) => {
+                self.reporting.take_if(|r| r.saving);
+                self.say("Hardware report saved", false, tx);
+            }
+            News::ReportSaved(Err(e)) => {
+                self.reporting.iter_mut().for_each(|r| r.saving = false);
+                self.say(format!("The report was not saved: {e}"), true, tx);
+            }
+            News::Update { asked, result } => match result {
+                Ok(Some(release)) => self.update = Update::Found(release),
+                Ok(None) => {
+                    self.update = Update::None;
+                    if asked {
+                        self.say("This is the newest version", false, tx);
+                    }
+                }
+                Err(e) => {
+                    self.update = Update::Unknown;
+                    // Being offline is nothing to complain about.
+                    if asked {
+                        self.say(format!("Could not look for updates: {e}"), true, tx);
+                    }
+                }
+            },
+            News::UpdateLoaded(percent) => {
+                if let Update::Loading(_, loaded) = &mut self.update {
+                    *loaded = percent;
+                }
+            }
+            News::UpdateStarted(Ok(())) => {
+                self.close();
+                tx.quit();
+            }
+            News::UpdateStarted(Err(e)) => {
+                if let Update::Loading(release, _) = &self.update {
+                    self.update = Update::Found(release.clone());
+                }
+                self.say(format!("The update was not installed: {e}"), true, tx);
+            }
             News::Problem(message) => {
                 self.starting = None;
                 let mut text = message;
@@ -312,6 +427,7 @@ impl State {
         self.stop_finding();
         self.stop_testing();
         self.naming = None;
+        self.reporting = None;
         self.page = page;
         self.open = None;
         self.color = None;
@@ -806,6 +922,7 @@ impl State {
             self.stop_testing();
         }
         self.selected = Some(id.into());
+        self.reporting = None;
         self.open = None;
         self.color = None;
         self.show_device();
@@ -933,6 +1050,57 @@ impl State {
         self.send(Request::Rescan);
     }
 
+    // Hardware reports
+
+    /// Starts a report, on the selected device if that is what `about` names.
+    pub fn start_report(&mut self, about: Option<&str>) {
+        self.stop_finding();
+        self.stop_testing();
+        (self.open, self.color) = (None, None);
+        let hardware_id = about.and_then(|id| self.device(id)).map(|d| &d.info.hardware_id);
+        // `USB 0C45:652F`; the report has it without the kind of connection.
+        let id = hardware_id.and_then(|id| id.split_once(' ')).map(|(_, id)| id.to_string());
+        self.reporting = Some(Reporting {
+            hardware: None,
+            about: id.into_iter().collect(),
+            note: TextEdit::new(""),
+            ask: true,
+            recording: None,
+            saving: false,
+        });
+        if let Some(link) = &self.link {
+            link.look_at_hardware();
+        }
+    }
+
+    /// Adds devices to the report, or takes them out of it.
+    pub fn report_about(&mut self, ids: &[String], wanted: bool) {
+        let Some(r) = &mut self.reporting else { return };
+        let before = r.about.clone();
+        r.about.retain(|id| !ids.contains(id));
+        if wanted {
+            r.about.extend_from_slice(ids);
+        }
+        if r.about != before {
+            // It was of the one device that was chosen.
+            r.recording = None;
+        }
+    }
+
+    pub fn save_report(&mut self, path: PathBuf) {
+        let Some(r) = self.reporting.as_mut().filter(|r| r.is_ready()) else { return };
+        r.saving = true;
+        let draft = Draft {
+            about: r.about.clone(),
+            note: r.note.text.clone(),
+            ask: r.ask,
+            recording: r.recording.clone(),
+        };
+        if let Some(link) = &self.link {
+            link.save_report(path, draft);
+        }
+    }
+
     // Profiles
 
     pub fn use_profile(&mut self, name: &str) {
@@ -962,6 +1130,34 @@ impl State {
     pub fn delete_profile(&mut self) {
         if let Some(name) = self.deleting_profile.take() {
             self.send(Request::DeleteProfile { name });
+        }
+    }
+
+    // Updates
+
+    pub fn check_update(&mut self, asked: bool) {
+        if let Some(link) = &self.link {
+            self.update = Update::Checking;
+            link.check_update(asked);
+        }
+    }
+
+    /// Asks before installing. A copy that cannot be replaced has to be downloaded by hand.
+    pub fn offer_update(&mut self, tx: &mut Tx) {
+        if self.installed {
+            self.confirm_update = true;
+        } else if let Err(e) = tx.open_url(update::PAGE) {
+            self.say(format!("The page did not open: {e}"), true, tx);
+        }
+    }
+
+    pub fn install_update(&mut self) {
+        self.confirm_update = false;
+        let Update::Found(release) = &self.update else { return };
+        let release = release.clone();
+        self.update = Update::Loading(release.clone(), 0);
+        if let Some(link) = &self.link {
+            link.install_update(release);
         }
     }
 

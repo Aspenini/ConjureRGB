@@ -2,6 +2,7 @@
 
 mod hid;
 mod nvapi;
+mod survey;
 
 use crate::asus_neo::Board;
 use crate::lamp_array::{self, LampArray};
@@ -12,6 +13,8 @@ use rgb_core::stable_hash;
 use rgb_core::*;
 use rgb_devices::registry::{self, Entry, PciMatch, Protocol};
 use std::fmt::Write;
+
+pub use survey::survey;
 
 fn describe(entry: &Entry, id: String, connection: Connection, hardware_id: String) -> DeviceInfo {
     DeviceInfo {

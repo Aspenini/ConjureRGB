@@ -3,12 +3,13 @@
 //! Each message is one line of JSON. A client sends a [`Request`] and reads one [`Response`].
 
 use crate::config::{DevicePrefs, Settings};
+use crate::hardware::Hardware;
 use crate::{DeviceInfo, Listen, Live, Rgb, SoundApp, config::Lighting};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 8;
+pub const PROTOCOL: u32 = 9;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -97,6 +98,12 @@ pub enum Request {
         name: String,
     },
     Diagnostics,
+    /// A report on the hardware, to have more of it supported. Takes a few seconds with `ask`, which
+    /// lets the engine send questions to devices without a driver.
+    Hardware {
+        #[serde(default)]
+        ask: bool,
+    },
     Quit,
 }
 
@@ -176,6 +183,7 @@ pub enum Response {
     Imported { effect: String, warnings: Vec<String> },
     Diagnostics { report: String },
     SoundApps { apps: Vec<SoundApp> },
+    Hardware { report: Box<Hardware> },
     Error { message: String },
 }
 

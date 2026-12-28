@@ -2,9 +2,12 @@
 //! engine, and the engine never waits for the window.
 
 use crate::state::{Colors, State};
+use rgb_core::hardware::Hardware;
 use rgb_core::ipc::{EffectEntry, Request, Response, Status};
 use rgb_core::{Paths, SoundApp};
+use rgb_devices::recording;
 use rgb_effects::main_colors;
+use rgb_platform_windows::update::{self, Release};
 use rgb_platform_windows::{Client, aura, picture, start_engine};
 use rune::AppHandle;
 use std::path::PathBuf;
@@ -55,6 +58,19 @@ pub enum News {
         on: bool,
         result: Result<(), String>,
     },
+    /// What this PC says about its hardware.
+    Hardware(Result<Box<Hardware>, String>),
+    /// A hardware report was written, or why not.
+    ReportSaved(Result<(), String>),
+    /// The newer version, if there is one. `asked` if the user wanted to know.
+    Update {
+        asked: bool,
+        result: Result<Option<Release>, String>,
+    },
+    /// How much of the installer is there, in percent.
+    UpdateLoaded(u8),
+    /// The installer is running and waits for this window to close, or why not.
+    UpdateStarted(Result<(), String>),
     Problem(String),
     Lost(String),
 }
@@ -101,11 +117,78 @@ impl Link {
         });
     }
 
+    /// Lists the hardware, without asking the devices anything.
+    pub fn look_at_hardware(&self) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let news = News::Hardware(hardware(false));
+            app.update_if(move |s, tx| s.hear(news, tx));
+        });
+    }
+
+    /// Writes a hardware report. On a thread of its own, as devices may take seconds to answer.
+    pub fn save_report(&self, path: PathBuf, draft: Draft) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let write = || {
+                let mut report = hardware(draft.ask)?;
+                let about: Vec<&str> = draft.about.iter().map(String::as_str).collect();
+                let file = draft.recording.as_deref();
+                recording::complete(&mut report, &about, Some(&draft.note), file)?;
+                std::fs::write(&path, report.to_json()).map_err(|e| e.to_string())
+            };
+            let news = News::ReportSaved(write());
+            app.update_if(move |s, tx| s.hear(news, tx));
+        });
+    }
+
+    /// Looks for a newer version.
+    pub fn check_update(&self, asked: bool) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let news = News::Update { asked, result: update::check() };
+            app.update_if(move |s, tx| s.hear(news, tx));
+        });
+    }
+
+    pub fn install_update(&self, release: Release) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let mut shown = 0;
+            let started = update::install(&release, |percent| {
+                if percent != shown {
+                    shown = percent;
+                    app.update_if(move |s, tx| s.hear(News::UpdateLoaded(percent), tx));
+                }
+            });
+            app.update_if(move |s, tx| s.hear(News::UpdateStarted(started), tx));
+        });
+    }
+
     /// Delivers everything sent so far, then `last`. Bounded, as the window is waiting to close.
     pub fn finish(&self, last: Option<Request>) {
         let (done, wait) = channel();
         self.send(Message::Finish(last, done));
         let _ = wait.recv_timeout(Duration::from_secs(2));
+    }
+}
+
+/// What the user chose for a hardware report.
+pub struct Draft {
+    pub about: Vec<String>,
+    pub note: String,
+    pub ask: bool,
+    pub recording: Option<PathBuf>,
+}
+
+/// Uses a connection of its own, so that the window's stays free meanwhile.
+fn hardware(ask: bool) -> Result<Box<Hardware>, String> {
+    let text = |e: std::io::Error| format!("the engine did not answer: {e}");
+    let mut client = Client::connect(&Paths::discover()?).map_err(text)?;
+    match client.request(&Request::Hardware { ask }).map_err(text)? {
+        Response::Hardware { report } => Ok(report),
+        Response::Error { message } => Err(message),
+        _ => Err("the engine gave an unexpected answer".into()),
     }
 }
 

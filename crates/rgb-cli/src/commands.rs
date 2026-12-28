@@ -1,9 +1,11 @@
 use rexf::{ParameterKind, Value};
 use rgb_core::Paths;
+use rgb_core::hardware::{Hardware, Next};
 use rgb_core::ipc::*;
 use rgb_core::*;
+use rgb_devices::recording;
 use rgb_platform_windows::{Client, picture, start_engine};
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -38,6 +40,14 @@ ConjureRGB command line
   conjure validate <file.rexf>...     Check effect files; needs no engine
   conjure diagnostics                 A report for troubleshooting
 
+  conjure hardware                    What is known about this PC's devices, supported or not
+  conjure hardware <new file.json>    Save that as a report, to have a device supported
+      --about=<ids>                     The devices it is about, such as 1234:ABCD,1234:ABCE, or
+                                        all for every one that is not supported
+      --note=<text>                     Which lights it has, and what you did in the recording
+      --ask                             Ask devices of known kinds about their lights; changes nothing
+      --recording=<file.pcapng>         USB traffic of the device's own software, from Wireshark
+
 Add --json to status, devices or effects for machine-readable output.
 Devices can be named by number, id, or part of their name. Palettes are colors separated by
 commas: conjure set colors '#ff0080,#00d0ff'
@@ -50,10 +60,18 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
     for a in arguments {
         if a.starts_with("--") { flags.push(a.as_str()) } else { words.push(a.as_str()) }
     }
+    // Options with a value, which only `hardware` has.
+    let mut values = Vec::new();
+    flags.retain(|f| f.split_once('=').map(|pair| values.push(pair)).is_none());
     let json = flags.contains(&"--json");
     let accept_experimental = flags.contains(&"--accept-experimental");
-    let known = ["--json", "--accept-experimental", "--help", "--version"];
-    if let Some(unknown) = flags.iter().find(|f| !known.contains(f)) {
+    let known = ["--json", "--accept-experimental", "--ask", "--help", "--version"];
+    let known_values = ["--about", "--note", "--recording"];
+    let reports = words.first() == Some(&"hardware");
+    let unknown = flags.iter().find(|f| !known.contains(f) || (**f == "--ask" && !reports));
+    let unknown_value = values.iter().map(|(name, _)| name);
+    let unknown_value = unknown_value.into_iter().find(|n| !known_values.contains(n) || !reports);
+    if let Some(unknown) = unknown.or(unknown_value) {
         return Err(format!("unknown option {unknown}; see conjure --help"));
     }
     if flags.contains(&"--version") {
@@ -277,6 +295,28 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             let paused = Some(*word == "pause");
             change(&mut connect(&paths)?, LightingChange { paused, ..Default::default() })?;
         }
+        ["hardware", rest @ ..] if rest.len() < 2 => {
+            let value = |name: &str| values.iter().find(|(n, _)| *n == name).map(|(_, v)| *v);
+            let mut client = connect(&paths)?;
+            let ask = flags.contains(&"--ask");
+            let mut report = match request(&mut client, Request::Hardware { ask })? {
+                Response::Hardware { report } => *report,
+                other => return Err(unexpected(&other)),
+            };
+            let recording = value("--recording").map(Path::new);
+            let all: Vec<String> = report.unsupported().into_iter().map(Into::into).collect();
+            let about: Vec<&str> = match value("--about") {
+                None => Vec::new(),
+                Some("all") => all.iter().map(String::as_str).collect(),
+                Some(ids) => ids.split(',').map(str::trim).collect(),
+            };
+            recording::complete(&mut report, &about, value("--note"), recording)?;
+            match rest.first() {
+                Some(file) => return save_report(&report, Path::new(file)),
+                None if json => print!("{}", report.to_json()),
+                None => print_hardware(&report),
+            }
+        }
         ["diagnostics"] => match request(&mut connect(&paths)?, Request::Diagnostics)? {
             Response::Diagnostics { report } => print!("{report}"),
             other => return Err(unexpected(&other)),
@@ -362,6 +402,49 @@ fn find_device(client: &mut Client, what: &str) -> Result<DeviceStatus, String> 
         0 => Err(format!("no device matches \"{what}\"; see: conjure devices")),
         1 => Ok(devices.remove(0)),
         _ => Err(format!("\"{what}\" matches several devices; use a number from: conjure devices")),
+    }
+}
+
+fn save_report(report: &Hardware, path: &Path) -> Result<(), String> {
+    let text = |e: std::io::Error| format!("{}: {e}", path.display());
+    // Never in place of a file that is there.
+    let mut file = std::fs::File::create_new(path).map_err(text)?;
+    file.write_all(report.to_json().as_bytes()).map_err(text)?;
+    println!("Saved {}. It lists the devices in this PC by model.", path.display());
+    println!(
+        "Serial numbers are left out where they can be recognized. It is plain text, so you can \
+         read it before you send it to anyone."
+    );
+    let mut subjects = report.subjects();
+    subjects.retain(|(id, ..)| report.about.iter().any(|a| a == id));
+    match (subjects.as_slice(), &report.recording) {
+        (_, Some(r)) => {
+            println!("The recording has {} transfers over {} s.", r.transfers.len(), r.seconds);
+        }
+        ([], None) => println!("Add --about=<id> to say which device it is about."),
+        ([(id, name, next)], None) => println!("{id} {name}: {}", next.advice()),
+        (several, None) => {
+            println!("It is about:");
+            several.iter().for_each(|s| print_subject(*s));
+        }
+    }
+    Ok(())
+}
+
+fn print_subject((id, name, next): (&str, &str, Next)) {
+    println!("{id:<20}  {:<20}  {name}", next.label());
+}
+
+fn print_hardware(report: &Hardware) {
+    println!("Mainboard   {} {}", report.board.maker, report.board.name);
+    report.subjects().into_iter().for_each(print_subject);
+    report.problems.iter().for_each(|p| println!("Not read    {p}"));
+    let needs = |next| report.subjects().iter().any(|(.., n)| *n == next);
+    if needs(Next::Record) {
+        println!(
+            "\nA device that is not known yet may be described somewhere else. Send a report of it \
+             first; docs/hardware/reports.md\nsays how to make a recording if nothing is found."
+        );
     }
 }
 

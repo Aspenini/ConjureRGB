@@ -1,9 +1,9 @@
 use super::{ask, heading, lifecycle, muted, scroller, setting, slider};
-use crate::state::{Naming, State, apply_appearance};
+use crate::state::{Naming, State, Update, apply_appearance};
 use crate::theme::PAGE;
 use rgb_core::config::{Appearance, FPS, Settings};
 use rgb_core::{ExitKind, LogLevel};
-use rune::{El, col, row};
+use rune::{El, Tx, col, row};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch, TextField};
 
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
@@ -99,6 +99,51 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
              is ended from Task Manager, nothing here can run.",
         ));
 
+    let status = match &s.update {
+        Update::Unknown => None,
+        Update::Checking => Some("Looking for a newer version".to_string()),
+        Update::None => Some("This is the newest version.".into()),
+        Update::Found(r) if s.installed => Some(format!("Version {} is there.", r.version)),
+        Update::Found(r) => Some(format!(
+            "Version {} is there. This copy was not installed, so download it yourself.",
+            r.version
+        )),
+        Update::Loading(r, percent) => Some(format!("Downloading {}, {percent}%", r.version)),
+    };
+    let button = match &s.update {
+        Update::Found(_) => {
+            let label = if s.installed { "Update" } else { "Open download page" };
+            Button::new(label)
+                .variant(ButtonVariant::Contrast)
+                .on_press(|s: &mut State, tx: &mut Tx| s.offer_update(tx))
+        }
+        _ => Button::new("Check now")
+            .disabled(matches!(s.update, Update::Checking | Update::Loading(..)))
+            .on_press(|s: &mut State| s.check_update(true)),
+    };
+    const CHECK: &str = "Look for updates when this window opens";
+    let updates = col()
+        .w_full()
+        .gap(14.0)
+        .child(heading(k, "Updates"))
+        .child(setting(
+            k,
+            &format!("ConjureRGB {}", env!("CARGO_PKG_VERSION")),
+            status.as_deref(),
+            button.build(k).key("update-check"),
+        ))
+        .child(setting(
+            k,
+            CHECK,
+            Some(
+                "Asks GitHub for the newest version. ConjureRGB uses the internet for nothing \
+                 else, and installs nothing before you say so.",
+            ),
+            toggle("check-updates", CHECK, v.check_updates, |v| {
+                v.check_updates = !v.check_updates;
+            }),
+        ));
+
     let levels = [LogLevel::Off, LogLevel::Normal, LogLevel::Detailed];
     let log = SegmentedControl::new(
         &["Off", "Normal", "Detailed"],
@@ -130,7 +175,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         ))
         .child(setting(
             k,
-            &format!("ConjureRGB {}", s.status.version),
+            &format!("Engine {}", s.status.version),
             Some("Quitting the engine stops all lighting control."),
             quit,
         ));
@@ -145,6 +190,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .child(profiles(s, k))
         .child(running)
         .child(behavior)
+        .child(updates)
         .child(help);
     scroller("settings", k, row().w_full().justify_center().child(content))
         .w_full()
@@ -242,6 +288,30 @@ fn name_field(k: &Kit, naming: &Naming, action: &str) -> El {
                 .build(k)
                 .key("save-profile"),
         )
+}
+
+pub fn confirm_update(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    const MOST: usize = 500;
+    let Update::Found(release) = &s.update else { return };
+    let mut notes: String = release.notes.chars().take(MOST).collect();
+    if notes.len() < release.notes.len() {
+        notes.push_str("...");
+    }
+    let gap = if notes.is_empty() { "" } else { "\n\n" };
+    ask(
+        k,
+        layer,
+        "confirm-update",
+        s.confirm_update,
+        &format!("Update to ConjureRGB {}?", release.version),
+        format!(
+            "{notes}{gap}ConjureRGB closes, updates and opens again. The lights stop following \
+             effects for a moment. Your settings stay."
+        ),
+        ("Update", ButtonVariant::Contrast),
+        |s| s.confirm_update = false,
+        State::install_update,
+    );
 }
 
 pub fn confirm_delete(s: &State, k: &Kit, layer: &mut Vec<El>) {

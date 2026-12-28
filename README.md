@@ -1,7 +1,7 @@
 # ConjureRGB
 
-RGB lighting control for Windows 11, written entirely in Rust. It works offline, has no account and
-sends nothing anywhere.
+RGB lighting control for Windows 11, written entirely in Rust. It works offline and has no account. The only
+thing it uses the internet for is looking for updates, which can be turned off.
 
 Effects are plain `.rexf` files, an open format specified in [`spec/rexf`](spec/rexf/SPECIFICATION.md).
 Three of the built-in ones follow more than time: *Music* the sound the PC plays, *GPU Temperature* an
@@ -24,9 +24,14 @@ protocol is known but this program has not been confirmed on that hardware; such
 after you confirm it. [`docs/hardware`](docs/hardware/README.md) gives the sources, limits and safety
 notes for each.
 
+Something missing? **Report a missing device**, under **Devices**, or `conjure hardware` saves a JSON file for
+adding support. Attach it to an [issue](https://github.com/Aspenini/ConjureRGB/issues). If the device's protocol is
+described nowhere, a recording of its own software is needed too; [`reports.md`](docs/hardware/reports.md)
+explains how.
+
 ## Using it
 
-There are two ways to get it, both made by `cargo xtask package`:
+There are two ways to get it, both under [Releases](https://github.com/Aspenini/ConjureRGB/releases):
 
 - `ConjureRGB-…-setup.exe` installs it for you alone, in `%LOCALAPPDATA%\Programs\ConjureRGB`, with a
   shortcut in the Start menu. It asks for no administrator rights. Running a newer one updates it.
@@ -34,6 +39,12 @@ There are two ways to get it, both made by `cargo xtask package`:
   and log there, in `Data`.
 
 Neither is signed yet, so Windows may warn about an unknown publisher.
+
+When the window opens, it asks GitHub whether there is a newer version, and shows a button if there is. An
+installed copy then updates itself: it loads the installer, compares its SHA-256 with the one GitHub gives,
+runs it and opens again. For a portable copy, the button leads to the download. **Look for updates**, under
+**Settings**, turns the question off. As with any visit, GitHub sees your IP address; nothing about you or
+your PC is sent.
 
 `ConjureRGB.exe` is the window. It starts the engine, `conjured.exe`, which does the lighting and puts an
 icon in the notification area.
@@ -111,6 +122,16 @@ cargo xtask package
 ```
 
 The second command makes the installer and the portable zip in `target/dist`.
+
+To release a version, raise `version` in `Cargo.toml`, commit and push, then:
+
+```powershell
+cargo xtask package
+gh release create v0.2.0 (Get-Item target/dist/ConjureRGB-0.2.0-*) --title "ConjureRGB 0.2.0" --notes "What is new"
+```
+
+The tag has to be `v` and the version, and the files have to keep their names, as installed copies look for them.
+Drafts and pre-releases are not offered to anyone.
 
 To work without hardware, start the engine with `conjured --simulate`. It offers made-up devices and
 looks for no real ones. Set `CONJURE_HOME` to a folder to keep that apart from your own settings.

@@ -17,6 +17,7 @@ pub mod sensors;
 pub mod shell;
 mod sound;
 pub mod system;
+pub mod update;
 
 pub use client::{Client, launch_sibling, start_engine};
 
