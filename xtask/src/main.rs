@@ -9,12 +9,19 @@ use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
 
 const HELP: &str = "\
-cargo xtask package    Build the release programs into target/dist/windows";
+cargo xtask package    Build the installer and the portable zip into target/dist";
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 /// The packages that are shipped, and the program each one makes.
 const PROGRAMS: [(&str, &str); 3] =
     [("rgb-gui", "ConjureRGB.exe"), ("rgb-daemon", "conjured.exe"), ("rgb-cli", "conjure.exe")];
+
+/// Tells the programs in the zip to keep their files beside them, see `rgb_core::Paths`.
+const PORTABLE: (&str, &str) = (
+    "portable.txt",
+    "Because of this file, ConjureRGB keeps its settings, effects and log in the folder \"Data\"\r\n\
+     beside it. Without it, it uses the same ones as an installed copy.\r\n",
+);
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -37,7 +44,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Puts everything needed to run the programs in `target/dist/windows`.
+/// Makes the installer and the portable zip in `target/dist`.
 fn package() -> Result<()> {
     let shipped = PROGRAMS.iter().flat_map(|(package, _)| ["--package", package]);
     if !cargo(["build", "--release"].into_iter().chain(shipped)).status()?.success() {
@@ -48,24 +55,81 @@ fn package() -> Result<()> {
         output(&mut cargo(["metadata", "--format-version=1", "--filter-platform", TARGET]))?;
     let metadata: Value = serde_json::from_str(&metadata)?;
     let target = Path::new(text(&metadata, "target_directory")?);
-    let out = target.join("dist").join("windows");
-    fs::create_dir_all(&out)?;
-
+    // Both are made from these folders, which hold nothing else.
+    let work = target.join("dist-files");
+    if work.exists() {
+        fs::remove_dir_all(&work)?;
+    }
+    let (files, portable) = (work.join("files"), work.join("portable").join("ConjureRGB"));
+    fs::create_dir_all(&files)?;
+    fs::create_dir_all(&portable)?;
     for (_, program) in PROGRAMS {
-        copy(&target.join("release").join(program), &out)?;
+        copy(&target.join("release").join(program), &files)?;
     }
     for document in ["LICENSE", "README.md"] {
-        copy(&root().join(document), &out)?;
+        copy(&root().join(document), &files)?;
     }
-    fs::write(out.join("THIRD-PARTY-LICENSES.txt"), third_party_licenses(&metadata)?)?;
+    fs::write(files.join("THIRD-PARTY-LICENSES.txt"), third_party_licenses(&metadata)?)?;
+    for file in fs::read_dir(&files)? {
+        copy(&file?.path(), &portable)?;
+    }
+    fs::write(portable.join(PORTABLE.0), PORTABLE.1)?;
 
-    println!("{}", out.display());
-    let mut files = fs::read_dir(&out)?.collect::<std::io::Result<Vec<_>>>()?;
-    files.sort_by_key(|f| f.file_name());
-    for file in files {
-        println!("{:>12}  {}", file.metadata()?.len(), file.file_name().display());
+    let dist = target.join("dist");
+    fs::create_dir_all(&dist)?;
+    let name = format!("ConjureRGB-{}-windows-x64", env!("CARGO_PKG_VERSION"));
+    let made = [
+        zip(&portable, &dist.join(format!("{name}-portable.zip")))?,
+        installer(&files, &dist, &format!("{name}-setup"))?,
+    ];
+    println!("{}", dist.display());
+    for file in made {
+        let shown = file.file_name().unwrap_or_default().display();
+        println!("{:>12}  {shown}", fs::metadata(&file)?.len());
     }
     Ok(())
+}
+
+/// Packs a folder with the archiver that comes with Windows.
+fn zip(folder: &Path, to: &Path) -> Result<PathBuf> {
+    let (parent, name) =
+        (folder.parent().ok_or("no parent")?, folder.file_name().ok_or("no name")?);
+    let system = env::var_os("SystemRoot").ok_or("packaging needs Windows")?;
+    let tar = Path::new(&system).join("System32").join("tar.exe");
+    let mut command = Command::new(tar);
+    command.args(["--format", "zip", "-cf"]).arg(to).arg("-C").arg(parent).arg(name);
+    output(&mut command)?;
+    Ok(to.into())
+}
+
+/// Compiles the installer with Inno Setup.
+fn installer(files: &Path, to: &Path, name: &str) -> Result<PathBuf> {
+    let mut source = std::ffi::OsString::from("/DSource=");
+    source.push(files);
+    let mut folder = std::ffi::OsString::from("/DOutput=");
+    folder.push(to);
+    let mut command = Command::new(inno_setup()?);
+    command.arg("/Q").arg(format!("/DVersion={}", env!("CARGO_PKG_VERSION")));
+    command.arg(source).arg(folder).arg(format!("/DName={name}"));
+    output(command.arg(root().join("assets").join("windows").join("setup.iss")))?;
+    Ok(to.join(format!("{name}.exe")))
+}
+
+/// Finds the compiler of Inno Setup 7, unless the variable `ISCC` names one.
+fn inno_setup() -> Result<PathBuf> {
+    if let Some(chosen) = env::var_os("ISCC") {
+        return Ok(chosen.into());
+    }
+    let places = [
+        env::var_os("ProgramFiles").map(PathBuf::from),
+        env::var_os("ProgramFiles(x86)").map(PathBuf::from),
+        env::var_os("LOCALAPPDATA").map(|p| Path::new(&p).join("Programs")),
+    ];
+    let found = places.iter().flatten().map(|p| p.join("Inno Setup 7").join("ISCC.exe"));
+    found.into_iter().find(|p| p.is_file()).ok_or_else(|| {
+        "the installer needs Inno Setup 7 from https://jrsoftware.org/isinfo.php; the zip is done"
+            .into()
+    })
 }
 
 /// The license texts of every library that is compiled in, each text once.

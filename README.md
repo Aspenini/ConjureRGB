@@ -26,17 +26,31 @@ notes for each.
 
 ## Using it
 
-Run `ConjureRGB.exe`. It starts the engine, `conjured.exe`, which does the lighting and puts an icon
-in the notification area. Keep the three programs in one folder.
+There are two ways to get it, both made by `cargo xtask package`:
+
+- `ConjureRGB-…-setup.exe` installs it for you alone, in `%LOCALAPPDATA%\Programs\ConjureRGB`, with a
+  shortcut in the Start menu. It asks for no administrator rights. Running a newer one updates it.
+- `ConjureRGB-…-portable.zip` runs from any folder it is unpacked to, and keeps its settings, effects
+  and log there, in `Data`.
+
+Neither is signed yet, so Windows may warn about an unknown publisher.
+
+`ConjureRGB.exe` is the window. It starts the engine, `conjured.exe`, which does the lighting and puts an
+icon in the notification area.
 
 - Found devices stay untouched until you switch them on under **Devices**.
 - Close other lighting software first. Two programs driving one device make it flicker.
 - Closing the window leaves the lights running, unless you turn that off under **Settings**.
+- **Profiles**, under **Settings**, are whole setups: the effects with their colors, speed and brightness, and
+  which devices are on. Changes go into the one in use. Switch in the window or from the icon.
+- **Test colors**, on a device that is on, shows plain red, green, blue and amber. It helps to set
+  that device's gamma, and to tell a wrong color from a wrong effect.
 - `conjure.exe` does the same from a terminal: `conjure devices`, `conjure enable 2`,
   `conjure apply rainbow`, `conjure --help`.
 
-Settings are kept in `%APPDATA%\ConjureRGB\config.json`, imported effects in
-`%APPDATA%\ConjureRGB\effects`, and the log in `%LOCALAPPDATA%\ConjureRGB\engine.log`.
+Settings of the installed copy are kept in `%APPDATA%\ConjureRGB\config.json`, imported effects in
+`%APPDATA%\ConjureRGB\effects`, and the log in `%LOCALAPPDATA%\ConjureRGB\engine.log`. Uninstalling
+leaves them there.
 
 What a device does when the engine quits, the PC shuts down or it sleeps is set per device, from
 what its driver can really do. If the engine crashes or is ended from Task Manager, the lights keep
@@ -62,14 +76,15 @@ The engine never uses the graphics processor to draw. With the window closed, on
 
 ## Building
 
-Rust is the only requirement; `rust-toolchain.toml` picks the version.
+Rust is all that building needs; `rust-toolchain.toml` picks the version. The installer also needs
+[Inno Setup 7](https://jrsoftware.org/isinfo.php).
 
 ```powershell
 cargo test --workspace
 cargo xtask package
 ```
 
-The second command makes the finished programs in `target/dist/windows`.
+The second command makes the installer and the portable zip in `target/dist`.
 
 To work without hardware, start the engine with `conjured --simulate`. It offers made-up devices and
 looks for no real ones. Set `CONJURE_HOME` to a folder to keep that apart from your own settings.
