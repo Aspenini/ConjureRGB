@@ -20,7 +20,7 @@ const MAX_CONNECTIONS: u32 = 16;
 const BUFFER: u32 = 64 * 1024;
 
 /// The current user's SID in text form, such as `S-1-5-21-…`.
-fn user_sid() -> io::Result<String> {
+pub(crate) fn user_sid() -> io::Result<String> {
     unsafe {
         let mut token = null_mut();
         if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) == 0 {

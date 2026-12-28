@@ -24,5 +24,5 @@ SignalRGB was not changed, and nothing of it is redistributed.
 
 ## Libraries in the finished programs
 
-Rune, serde, serde_json, windows-sys and what they depend on. `cargo xtask package` collects the
+Rune, serde, serde_json, windows, windows-sys and what they depend on. `cargo xtask package` collects the
 license texts of all of them into `THIRD-PARTY-LICENSES.txt` beside the programs.

@@ -26,6 +26,7 @@ fn describe(entry: &Entry, id: String, connection: Connection, hardware_id: Stri
         zones: (entry.zones)(),
         exit_actions: entry.exit_actions.into(),
         max_fps: entry.max_fps,
+        gamma: entry.gamma,
         icon: None,
     }
 }
@@ -214,6 +215,7 @@ impl Backend for LampArrayBackend {
                     ExitKind::StaticColor,
                 ],
                 max_fps: 20.0,
+                gamma: 1.0,
                 icon: None,
             };
             places.push(i.place());

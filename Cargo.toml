@@ -18,6 +18,7 @@ rgb-platform-windows = { path = "crates/rgb-platform-windows" }
 
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+windows = "0.62.2"
 windows-sys = "0.61"
 
 # Rune is pre-release: the project's own guidance is to pin one revision of `dev`.

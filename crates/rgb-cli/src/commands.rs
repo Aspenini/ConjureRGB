@@ -492,7 +492,9 @@ fn print_status(s: &Status) {
     println!("Devices     {active} controlled, {} found", s.devices.len());
     if !s.conflicts.is_empty() {
         println!("Conflicts   {}", s.conflicts.join(", "));
-        println!("            These may write to the same lights. ConjureRGB does not stop them.");
+        println!(
+            "            These may write to the same lights. Close them if the lights flicker."
+        );
     }
     if let Some(notice) = &s.notice {
         println!("Notice      {notice}");

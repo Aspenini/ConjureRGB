@@ -27,6 +27,7 @@ const BUILT_IN: &[&str] = &[
     include_str!("../../../assets/effects/plasma.rexf"),
     include_str!("../../../assets/effects/heartbeat.rexf"),
     include_str!("../../../assets/effects/music.rexf"),
+    include_str!("../../../assets/effects/screen.rexf"),
     include_str!("../../../assets/effects/gpu-temperature.rexf"),
     include_str!("../../../assets/effects/cpu-power.rexf"),
 ];
@@ -37,6 +38,8 @@ pub struct Effect {
     pub document: Document,
     /// Where an imported effect is stored; built-in ones have no file.
     pub file: Option<PathBuf>,
+    /// Whether it is newer than its file.
+    unsaved: bool,
 }
 
 pub struct Library {
@@ -53,7 +56,7 @@ impl Library {
             .map(|source| {
                 let document = Document::from_json(source).expect("built-in effects are valid");
                 let id = document.metadata.id.clone().expect("built-in effects have ids");
-                Effect { id, document, file: None }
+                Effect { id, document, file: None, unsaved: false }
             })
             .collect();
         let mut problems = Vec::new();
@@ -70,7 +73,7 @@ impl Library {
                 Ok(document) => {
                     let stem = file.file_stem().unwrap_or_default().to_string_lossy();
                     let id = format!("user.{stem}");
-                    effects.push(Effect { id, document, file: Some(file) });
+                    effects.push(Effect { id, document, file: Some(file), unsaved: false });
                 }
                 Err(e) => problems.push(format!("{}: {e}", file.display())),
             }
@@ -98,12 +101,7 @@ impl Library {
     /// Validates and stores an effect. Importing the same effect again replaces it; a different
     /// one with the same name gets a name of its own.
     pub fn import(&mut self, source: &str) -> Result<(String, Vec<String>), String> {
-        let (document, issues) = Document::check(source).map_err(|e| e.to_string())?;
-        let (errors, warnings): (Vec<_>, Vec<_>) =
-            issues.into_iter().partition(|i| i.severity == rexf::Severity::Error);
-        if !errors.is_empty() {
-            return Err(rexf::Error::Invalid(errors).to_string());
-        }
+        let (document, warnings) = read(source)?;
         let slug = slug(&document.metadata.name);
         let same = |e: &Effect| {
             e.document == document
@@ -126,8 +124,35 @@ impl Library {
         rgb_core::config::write_atomic(&file, document.to_json().as_bytes())
             .map_err(|e| format!("cannot store the effect: {e}"))?;
         self.effects.retain(|e| e.id != id);
-        self.effects.push(Effect { id: id.clone(), document, file: Some(file) });
-        Ok((id, warnings.iter().map(ToString::to_string).collect()))
+        self.effects.push(Effect { id: id.clone(), document, file: Some(file), unsaved: false });
+        Ok((id, warnings))
+    }
+
+    /// Replaces an imported effect, which keeps its id and place. [`Library::save`] stores it.
+    pub fn replace(&mut self, id: &str, source: &str) -> Result<(), String> {
+        let effect =
+            self.effects.iter_mut().find(|e| e.id == id).ok_or("there is no such effect")?;
+        if effect.file.is_none() {
+            return Err("built-in effects cannot be changed".into());
+        }
+        let (document, _) = read(source)?;
+        if effect.document != document {
+            (effect.document, effect.unsaved) = (document, true);
+        }
+        Ok(())
+    }
+
+    /// Stores what was replaced. What cannot be stored is tried again the next time.
+    pub fn save(&mut self) -> Result<(), String> {
+        let mut result = Ok(());
+        for effect in self.effects.iter_mut().filter(|e| e.unsaved) {
+            let Some(file) = &effect.file else { continue };
+            match rgb_core::config::write_atomic(file, effect.document.to_json().as_bytes()) {
+                Ok(()) => effect.unsaved = false,
+                Err(e) => result = Err(format!("cannot store the effect: {e}")),
+            }
+        }
+        result
     }
 
     pub fn delete(&mut self, id: &str) -> Result<(), String> {
@@ -137,6 +162,17 @@ impl Library {
         self.effects.retain(|e| e.id != id);
         Ok(())
     }
+}
+
+/// Reads an effect that is to be stored, and what may surprise about it.
+fn read(source: &str) -> Result<(Document, Vec<String>), String> {
+    let (document, issues) = Document::check(source).map_err(|e| e.to_string())?;
+    let (errors, warnings): (Vec<_>, Vec<_>) =
+        issues.into_iter().partition(|i| i.severity == rexf::Severity::Error);
+    if !errors.is_empty() {
+        return Err(rexf::Error::Invalid(errors).to_string());
+    }
+    Ok((document, warnings.iter().map(ToString::to_string).collect()))
 }
 
 /// A safe file name: imported names are untrusted, so only plain ASCII survives.
@@ -215,7 +251,18 @@ mod tests {
         assert_eq!(library.import(&effect("con", "#00ff00")).unwrap().0, b, "imported twice");
         assert!(library.import("{}").is_err());
 
+        // An edit is stored when asked for, and does not move the effect.
+        library.replace(&a, &effect("Red", "#ee0000")).unwrap();
+        assert!(library.replace(&a, "{}").is_err());
+        assert!(library.replace("org.conjurergb.static", &effect("Red", "#ee0000")).is_err());
+        let name = |library: &Library| library.get(&a).unwrap().document.metadata.name.clone();
+        assert_eq!(name(&library), "Red");
+        assert_ne!(name(&Library::load(&dir).0), "Red");
+        library.save().unwrap();
+        assert_eq!(library.effects()[built_in].id, a);
+
         let (mut again, problems) = Library::load(&dir);
+        assert_eq!(name(&again), "Red");
         assert_eq!((again.effects().len(), problems.len()), (built_in + 2, 0));
         again.delete(&a).unwrap();
         assert!(again.get(&a).is_none());

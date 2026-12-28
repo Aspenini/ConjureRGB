@@ -4,12 +4,15 @@
 #![cfg(windows)]
 
 pub mod apps;
+pub mod aura;
 mod client;
 mod com;
+mod cover;
 mod nvml;
 pub mod picture;
 pub mod pipe;
 mod power;
+mod screen;
 pub mod sensors;
 pub mod shell;
 mod sound;

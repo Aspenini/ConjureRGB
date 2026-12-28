@@ -1,11 +1,14 @@
 //! Made-up states for snapshots and tests. Compiled for tests and the `scenes` feature only.
 
-use crate::state::{ColorTarget, Engine, Page, State};
+use crate::state::{ColorTarget, Colors, Engine, Page, State};
 use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
 use rgb_core::ipc::{ColorTest, DeviceState, DeviceStatus, EffectEntry, TestColor};
-use rgb_core::{Backend, Listen, Live, SoundApp};
+use rgb_core::{Backend, Listen, Live, Rgb, SoundApp};
 use rgb_devices::mock::MockBackend;
 use rgb_effects::Library;
+
+#[cfg_attr(not(feature = "scenes"), allow(unused_imports))]
+use crate::editor::{Kind, new_layer};
 
 type Scene = (&'static str, fn(&mut State));
 
@@ -14,7 +17,7 @@ pub const SCENES: &[Scene] = &[
     ("lighting", |s| fill(s, Page::Lighting)),
     ("palette", |s| {
         fill(s, Page::Lighting);
-        s.edit_color(ColorTarget::Parameter("colors".into(), 1));
+        s.edit_color(ColorTarget::Stop(Colors::Parameter("colors".into()), 1));
     }),
     ("wave", |s| {
         s.status.lighting.effect = "org.conjurergb.wave".into();
@@ -36,6 +39,34 @@ pub const SCENES: &[Scene] = &[
         s.open = Some("listen".into());
         let live = Live { level: 0.8, bass: 0.2, middle: 0.5, pitch: 0.8, ..Default::default() };
         follow(s, live);
+    }),
+    ("cover", |s| {
+        s.status.lighting.effect = "org.conjurergb.music".into();
+        fill(s, Page::Lighting);
+        s.set_parameter("source", Some(rexf::Value::Text("cover".into())));
+        let cover = [(255, 90, 0), (255, 0, 60), (90, 0, 200)].map(|(r, g, b)| Rgb::new(r, g, b));
+        follow(s, Live { level: 0.8, bass: 0.4, cover: cover.into(), ..Default::default() });
+    }),
+    ("screen", |s| {
+        s.status.lighting.effect = "org.conjurergb.screen".into();
+        fill(s, Page::Lighting);
+        let color = |i: u8| Rgb::new(i * 16, 60, 240 - i * 14);
+        follow(s, Live { screen: (0..16).map(color).collect(), ..Default::default() });
+    }),
+    ("editor", |s| {
+        s.status.lighting.effect = "org.conjurergb.starlight".into();
+        fill(s, Page::Lighting);
+        edit(s);
+    }),
+    ("editor-colors", |s| {
+        s.status.lighting.effect = "org.conjurergb.rainbow".into();
+        fill(s, Page::Lighting);
+        edit(s);
+        let top = new_layer(Kind::Rings, &["#ff2d55", "#00c2ff"].map(|c| c.parse().unwrap()));
+        s.edit("add", |d| d.layers.push(top));
+        s.select_layer(1);
+        s.edit_color(ColorTarget::Stop(Colors::Layer(1), 0));
+        s.preview.draw_at(1.2);
     }),
     ("power", |s| {
         s.status.lighting.effect = "org.conjurergb.cpu-power".into();
@@ -88,6 +119,13 @@ pub const SCENES: &[Scene] = &[
     }),
 ];
 
+/// Opens the editor as if the current effect was not a built-in one.
+pub fn edit(s: &mut State) {
+    let current = s.status.lighting.effect.clone();
+    s.effects.iter_mut().filter(|e| e.id == current).for_each(|e| e.built_in = false);
+    s.edit_effect();
+}
+
 /// As if the engine had these readings.
 pub fn follow(s: &mut State, live: Live) {
     s.preview.set_live(Some(live.clone()));
@@ -100,6 +138,7 @@ pub fn fill(s: &mut State, page: Page) {
     s.engine = Engine::Connected;
     s.status.scanning = false;
     s.status.conflicts = vec!["SignalRGB".into(), "Windows Dynamic Lighting".into()];
+    s.status.aura = true;
     s.status.settings.appearance = Appearance::System;
     let devices = MockBackend::demo().detect().expect("simulated devices");
     s.status.devices = devices

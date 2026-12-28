@@ -29,7 +29,7 @@ pub use color::{Color, InterpolationSpace, ParseColorError};
 pub use easing::Easing;
 pub use model::*;
 pub use sampler::Sampler;
-pub use validate::{Issue, Severity};
+pub use validate::{Issue, MAX_LAYERS, MAX_STOPS, Severity};
 
 /// The specification version this crate writes and fully understands.
 pub const VERSION: &str = "1.0";

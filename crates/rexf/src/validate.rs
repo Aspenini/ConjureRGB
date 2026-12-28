@@ -30,9 +30,10 @@ impl std::fmt::Display for Issue {
 }
 
 /// Limits every reader supports and no document may exceed (§11.2).
-const MAX_LAYERS: usize = 32;
+/// Limits of §11.2.
+pub const MAX_LAYERS: usize = 32;
 const MAX_PARAMETERS: usize = 32;
-const MAX_STOPS: usize = 64;
+pub const MAX_STOPS: usize = 64;
 const MAX_KEYFRAMES: usize = 256;
 const MAX_REPEAT: u32 = 1000;
 const MAX_DURATION: f64 = 86_400.0;

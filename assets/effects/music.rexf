@@ -10,7 +10,7 @@
       }
     ],
     "license": "CC0-1.0",
-    "version": "1.1",
+    "version": "1.2",
     "tags": [
       "sound",
       "motion"
@@ -19,8 +19,26 @@
   "duration": 10,
   "parameters": [
     {
+      "id": "source",
+      "label": "Colors from",
+      "type": "choice",
+      "options": [
+        {
+          "id": "own",
+          "label": "Your colors",
+          "value": 0
+        },
+        {
+          "id": "cover",
+          "label": "Album cover",
+          "value": 1
+        }
+      ],
+      "default": "own"
+    },
+    {
       "id": "colors",
-      "label": "Colors, low to high",
+      "label": "Your colors, low to high",
       "type": "palette",
       "minStops": 1,
       "maxStops": 12,
@@ -227,6 +245,13 @@
         },
         "flow": {
           "input": "sound.flow"
+        },
+        "colors": {
+          "input": "sound.cover",
+          "when": {
+            "param": "source",
+            "is": "cover"
+          }
         }
       }
     }

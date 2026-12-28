@@ -1,4 +1,4 @@
-use crate::live::{Binding, bindings, senses};
+use crate::live::{Binding, bindings, senses_of};
 use rexf::{Document, LoopMode, Sampler, Value, Values};
 use rgb_core::{Live, Sense};
 
@@ -10,7 +10,7 @@ pub struct Player {
     /// Total length, for effects that end.
     total: Option<f64>,
     pub reverse: bool,
-    /// For effects that follow sound or a temperature.
+    /// For effects that follow more than time.
     follower: Option<Box<Follower>>,
 }
 
@@ -33,8 +33,13 @@ impl Player {
         let bindings = bindings(document, values);
         let follower = (!bindings.is_empty()).then(|| {
             let mut values = values.clone();
-            values.retain(|id, _| !bindings.iter().any(|b| b.parameter == *id));
-            let (document, senses) = (document.clone(), senses(document));
+            for b in &bindings {
+                match &b.chosen {
+                    Some(chosen) => values.insert(b.parameter.clone(), chosen.clone()),
+                    None => values.remove(&b.parameter),
+                };
+            }
+            let (document, senses) = (document.clone(), senses_of(&bindings));
             Box::new(Follower { document, values, bindings, senses })
         });
         // A reading that was somehow stored as a choice does not count.
@@ -72,14 +77,14 @@ impl Player {
 
     /// Sets everything the effect follows to the same share of its range, for a picture of it.
     pub fn set_share(&mut self, share: f64) {
-        self.follow(|b| Some(b.at(share)));
+        self.follow(|b| b.at(share));
     }
 
-    fn follow(&mut self, value: impl Fn(&Binding) -> Option<f64>) {
+    fn follow(&mut self, value: impl Fn(&Binding) -> Option<Value>) {
         let Some(follower) = &mut self.follower else { return };
         let mut changed = false;
         for binding in &follower.bindings {
-            let new = value(binding).map(Value::Number);
+            let new = value(binding).or_else(|| binding.chosen.clone());
             if follower.values.get(&binding.parameter) != new.as_ref() {
                 changed = true;
                 match new {

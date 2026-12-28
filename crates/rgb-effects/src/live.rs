@@ -1,10 +1,10 @@
-//! Effects that follow sound, temperature or power: the `CONJURE_live` extension.
+//! Effects that follow sound, the screen, temperature or power: the `CONJURE_live` extension.
 //!
 //! It names parameters of the effect that are not set by a person but by a reading. See
 //! `spec/rexf/extensions/CONJURE_live.md`.
 
 use rexf::{Document, ParameterKind, Value, Values};
-use rgb_core::{Live, Sense};
+use rgb_core::{Live, Rgb, Sense};
 
 pub const EXTENSION: &str = "CONJURE_live";
 
@@ -18,29 +18,45 @@ enum Input {
     Flow,
     GpuTemperature,
     CpuPower,
+    ScreenAcross,
+    ScreenAverage,
+    Cover,
 }
 
-/// One parameter and the reading that moves it.
+/// One parameter and the reading that sets it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Binding {
     pub parameter: String,
     input: Input,
-    /// Readings that give the parameter's lowest and highest value.
-    from: f64,
-    to: f64,
-    min: f64,
-    max: f64,
+    result: Kind,
+    /// What a person chose, for when there is no reading. Only a parameter that is not always
+    /// followed is theirs to choose.
+    pub chosen: Option<Value>,
 }
 
-/// Whether a reading sets this parameter, so there is nothing to choose.
+#[derive(Debug, Clone, PartialEq)]
+enum Kind {
+    /// The readings that give the parameter's lowest and highest value, and those.
+    Number { from: f64, to: f64, min: f64, max: f64 },
+    /// As many colors as the parameter takes.
+    Colors { least: usize, most: usize },
+}
+
+/// Whether a reading always sets this parameter, so there is nothing to choose.
 pub fn is_live(document: &Document, parameter: &str) -> bool {
-    declared(document).any(|(id, _)| id == parameter)
+    declared(document).any(|(id, _)| {
+        id == parameter && document.extensions[EXTENSION]["parameters"][id]["when"].is_null()
+    })
 }
 
-/// What the effect follows.
-pub fn senses(document: &Document) -> Vec<Sense> {
+/// What the effect follows with these values.
+pub fn senses(document: &Document, values: &Values) -> Vec<Sense> {
+    senses_of(&bindings(document, values))
+}
+
+pub(crate) fn senses_of(bindings: &[Binding]) -> Vec<Sense> {
     let mut all: Vec<Sense> = Vec::new();
-    for binding in bindings(document, &Values::new()) {
+    for binding in bindings {
         let sense = binding.input.sense();
         if !all.contains(&sense) {
             all.push(sense);
@@ -57,26 +73,48 @@ fn declared(document: &Document) -> impl Iterator<Item = (&String, Input)> {
 
 /// Anything that cannot be used is left out; the parameter then keeps its default.
 pub(crate) fn bindings(document: &Document, values: &Values) -> Vec<Binding> {
-    let number = |id: &str| {
-        let parameter = document.parameters.iter().find(|p| p.id == id)?;
-        let ParameterKind::Number { min, max, default, .. } = &parameter.kind else { return None };
-        let chosen = match values.get(id) {
-            Some(Value::Number(n)) if n.is_finite() => n.clamp(*min, *max),
-            _ => *default,
-        };
-        Some((*min, *max, chosen))
+    let parameter = |id: &str| document.parameters.iter().find(|p| p.id == id);
+    let value = |id: &str| {
+        let parameter = parameter(id)?;
+        let chosen = values.get(id).filter(|v| parameter.accepts(v)).cloned();
+        Some(chosen.unwrap_or_else(|| parameter.default_value()))
     };
-    let bound = |parameter: &str, end: &str, default: f64| {
-        let entry = &document.extensions[EXTENSION]["parameters"][parameter][end];
-        let chosen = entry["param"].as_str().and_then(number).map(|n| n.2);
-        entry.as_f64().or(chosen).unwrap_or(default)
+    let number = |id: &str| match value(id)? {
+        Value::Number(n) => Some(n),
+        _ => None,
+    };
+    let entry = |id: &str| &document.extensions[EXTENSION]["parameters"][id];
+    let bound = |id: &str, end: &str, default: f64| {
+        let end = &entry(id)[end];
+        let chosen = end["param"].as_str().and_then(number);
+        end.as_f64().or(chosen).unwrap_or(default)
+    };
+    let wanted = |id: &str| {
+        let when = &entry(id)["when"];
+        when.is_null()
+            || match when["param"].as_str().and_then(value) {
+                Some(Value::Text(t)) => when["is"].as_str() == Some(&t),
+                Some(Value::Boolean(b)) => when["is"].as_bool() == Some(b),
+                Some(Value::Number(n)) => when["is"].as_f64() == Some(n),
+                _ => false,
+            }
     };
     declared(document)
+        .filter(|(id, _)| wanted(id))
         .filter_map(|(id, input)| {
-            let (min, max, _) = number(id)?;
-            let (from, to) = input.range();
-            let (from, to) = (bound(id, "from", from), bound(id, "to", to));
-            Some(Binding { parameter: id.clone(), input, from, to, min, max })
+            let result = match (&parameter(id)?.kind, input.range()) {
+                (ParameterKind::Number { min, max, .. }, Some((from, to))) => {
+                    let (from, to) = (bound(id, "from", from), bound(id, "to", to));
+                    Kind::Number { from, to, min: *min, max: *max }
+                }
+                (ParameterKind::Palette { min_stops, max_stops, .. }, None) => Kind::Colors {
+                    least: min_stops.unwrap_or(1),
+                    most: max_stops.unwrap_or(rexf::MAX_STOPS),
+                },
+                _ => return None,
+            };
+            let chosen = values.get(id).filter(|_| !entry(id)["when"].is_null()).cloned();
+            Some(Binding { parameter: id.clone(), input, result, chosen })
         })
         .collect()
 }
@@ -90,8 +128,11 @@ impl Input {
             "sound.treble" => Input::Treble,
             "sound.pitch" => Input::Pitch,
             "sound.flow" => Input::Flow,
+            "sound.cover" => Input::Cover,
             "gpu.temperature" => Input::GpuTemperature,
             "cpu.power" => Input::CpuPower,
+            "screen.across" => Input::ScreenAcross,
+            "screen.average" => Input::ScreenAverage,
             _ => return None,
         })
     }
@@ -100,19 +141,23 @@ impl Input {
         match self {
             Input::GpuTemperature => Sense::GpuTemperature,
             Input::CpuPower => Sense::CpuPower,
+            Input::ScreenAcross | Input::ScreenAverage => Sense::Screen,
+            Input::Cover => Sense::Cover,
             _ => Sense::Sound,
         }
     }
 
-    fn range(self) -> (f64, f64) {
+    /// The usual ends of a number, or `None` for colors.
+    fn range(self) -> Option<(f64, f64)> {
         match self {
-            Input::GpuTemperature => (40.0, 80.0),
-            Input::CpuPower => (40.0, 160.0),
-            _ => (0.0, 1.0),
+            Input::GpuTemperature => Some((40.0, 80.0)),
+            Input::CpuPower => Some((40.0, 160.0)),
+            Input::ScreenAcross | Input::ScreenAverage | Input::Cover => None,
+            _ => Some((0.0, 1.0)),
         }
     }
 
-    fn read(self, live: &Live) -> Option<f64> {
+    fn number(self, live: &Live) -> Option<f64> {
         Some(f64::from(match self {
             Input::Level => live.level,
             Input::Bass => live.bass,
@@ -122,27 +167,62 @@ impl Input {
             Input::Flow => live.flow,
             Input::GpuTemperature => live.gpu_temperature?,
             Input::CpuPower => live.cpu_power?,
+            Input::ScreenAcross | Input::ScreenAverage | Input::Cover => return None,
         }))
     }
+
+    fn colors(self, live: &Live) -> Vec<Rgb> {
+        match self {
+            Input::ScreenAcross => live.screen.clone(),
+            Input::ScreenAverage => average(&live.screen).into_iter().collect(),
+            Input::Cover => live.cover.clone(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+fn average(colors: &[Rgb]) -> Option<Rgb> {
+    let n = colors.len() as f64;
+    let mean = |part: fn(&Rgb) -> u8| {
+        // Of the light, not of the numbers for it.
+        let light = colors.iter().map(|c| (f64::from(part(c)) / 255.0).powf(2.2)).sum::<f64>() / n;
+        (light.powf(1.0 / 2.2) * 255.0).round() as u8
+    };
+    (!colors.is_empty()).then(|| [mean(|c| c.r), mean(|c| c.g), mean(|c| c.b)].into())
 }
 
 impl Binding {
     /// The parameter's value for a reading, or `None` while there is none.
-    pub fn value(&self, live: &Live) -> Option<f64> {
-        let reading = self.input.read(live)?;
-        let share = if self.to > self.from {
-            (reading - self.from) / (self.to - self.from)
-        } else {
-            f64::from(u8::from(reading >= self.from))
-        };
-        Some(self.at(share))
+    pub fn value(&self, live: &Live) -> Option<Value> {
+        match self.result {
+            Kind::Number { from, to, .. } => {
+                let reading = self.input.number(live)?;
+                self.at(if to > from {
+                    (reading - from) / (to - from)
+                } else {
+                    f64::from(u8::from(reading >= from))
+                })
+            }
+            Kind::Colors { least, most } => {
+                let all = self.input.colors(live);
+                let count = all.len().min(most);
+                // If they are too many, the ones left out are spread evenly.
+                let pick = |i: usize| all[(2 * i + 1) * all.len() / (2 * count)];
+                (count >= least.max(1)).then(|| {
+                    let stop = |c: Rgb| rexf::Color::from_rgb8([c.r, c.g, c.b]).into();
+                    Value::Stops((0..count).map(|i| stop(pick(i))).collect())
+                })
+            }
+        }
     }
 
-    /// The value a share of the way from the lowest to the highest, in steps too small to see.
-    pub fn at(&self, share: f64) -> f64 {
+    /// For a number, the value a share of the way from the lowest to the highest, in steps too
+    /// small to see.
+    pub fn at(&self, share: f64) -> Option<Value> {
         const STEPS: f64 = 1024.0;
+        let Kind::Number { min, max, .. } = self.result else { return None };
         let share = (share.clamp(0.0, 1.0) * STEPS).round() / STEPS;
-        self.min + (self.max - self.min) * share
+        Some(Value::Number(min + (max - min) * share))
     }
 }
 
@@ -165,7 +245,7 @@ mod tests {
     #[test]
     fn music_pulses_and_measures() {
         let document = effect("Music");
-        assert_eq!(senses(&document), [Sense::Sound]);
+        assert_eq!(senses(&document, &Values::new()), [Sense::Sound]);
         let quiet = Live::default();
         let loud = Live { level: 1.0, ..Default::default() };
         let half = Live { level: 0.5, ..Default::default() };
@@ -215,7 +295,7 @@ mod tests {
     #[test]
     fn power_runs_between_the_chosen_limits() {
         let document = effect("CPU Power");
-        assert_eq!(senses(&document), [Sense::CpuPower]);
+        assert_eq!(senses(&document, &Values::new()), [Sense::CpuPower]);
         let mut player = Player::new(&document, &Values::new(), false).unwrap();
         let mut color = |watts| {
             player.set_live(Some(&Live { cpu_power: Some(watts), ..Default::default() }));
@@ -230,7 +310,7 @@ mod tests {
     #[test]
     fn temperature_runs_between_the_chosen_limits() {
         let document = effect("GPU Temperature");
-        assert_eq!(senses(&document), [Sense::GpuTemperature]);
+        assert_eq!(senses(&document, &Values::new()), [Sense::GpuTemperature]);
         assert!(is_live(&document, "heat") && !is_live(&document, "hot"));
         let color = |values: &Values, celsius| {
             let mut player = Player::new(&document, values, false).unwrap();
@@ -254,10 +334,79 @@ mod tests {
     }
 
     #[test]
+    fn music_can_take_its_colors_from_the_cover() {
+        let document = effect("Music");
+        let text = |id: &str, v: &str| (id.to_string(), Value::Text(v.into()));
+        let green: rexf::Color = "#00ff00".parse().unwrap();
+        let mine = ("colors".to_string(), Value::Stops(vec![green.into()]));
+        let own = Values::from([mine.clone()]);
+        let cover = Values::from([mine, text("source", "cover")]);
+        assert_eq!(senses(&document, &own), [Sense::Sound]);
+        let both = senses(&document, &cover);
+        assert!(both.contains(&Sense::Sound) && both.contains(&Sense::Cover), "{both:?}");
+        assert!(!is_live(&document, "colors"), "they are still for people to choose");
+
+        let red = vec![Rgb::new(255, 0, 0); 3];
+        let playing = Live { level: 1.0, cover: red, ..Default::default() };
+        let silent = Live { cover: Vec::new(), ..playing.clone() };
+        let show = |values: &Values, live: &[&Live]| {
+            let mut player = Player::new(&document, values, false).unwrap();
+            live.iter().for_each(|l| player.set_live(Some(l)));
+            player.set_time(0.0);
+            player.sampler().rgb8(0.5, 0.5)
+        };
+        let (red, green) = (show(&cover, &[&playing]), show(&own, &[&playing]));
+        assert!(
+            red[0] > 200 && red[1] < 40 && green[1] > 200 && green[0] < 40,
+            "{red:?} {green:?}"
+        );
+        assert_eq!(show(&cover, &[&playing, &silent]), green, "without a cover, the chosen ones");
+    }
+
+    #[test]
+    fn the_screen_is_laid_out_from_left_to_right() {
+        let document = effect("Screen");
+        assert_eq!(senses(&document, &Values::new()), [Sense::Screen]);
+        let mut screen = vec![Rgb::new(0, 0, 255); 8];
+        screen.extend([Rgb::new(255, 0, 0); 8]);
+        let live = Live { screen, ..Default::default() };
+        let seen = |layout: &str, x: f64| {
+            let values = Values::from([("layout".to_string(), Value::Text(layout.into()))]);
+            let mut player = Player::new(&document, &values, false).unwrap();
+            player.set_live(Some(&live));
+            player.set_time(0.0);
+            player.sampler().rgb8(x, 0.5)
+        };
+        assert_eq!((seen("across", 0.1), seen("across", 0.9)), ([0, 0, 255], [255, 0, 0]));
+        let [r, g, b] = seen("same", 0.1);
+        assert!(r == b && r > 160 && g == 0, "half of each: {r} {g} {b}");
+        assert_eq!(seen("same", 0.1), seen("same", 0.9));
+    }
+
+    #[test]
+    fn colors_are_as_many_as_the_effect_takes() {
+        let colors = |least, most, n: u8| {
+            let result = Kind::Colors { least, most };
+            let parameter = "colors".into();
+            let binding = Binding { parameter, input: Input::Cover, result, chosen: None };
+            let cover = (0..n).map(|i| Rgb::new(i, 0, 0)).collect();
+            match binding.value(&Live { cover, ..Default::default() }) {
+                Some(Value::Stops(s)) => s.iter().map(|s| s.color.to_rgb8()[0]).collect(),
+                _ => Vec::new(),
+            }
+        };
+        assert_eq!(colors(1, 8, 3), [0, 1, 2]);
+        assert_eq!(colors(1, 3, 9), [1, 4, 7]);
+        assert!(colors(2, 8, 1).is_empty());
+        assert!(colors(0, 8, 0).is_empty());
+    }
+
+    #[test]
     fn foreign_or_broken_data_is_ignored() {
         let mut document = effect("Music");
         for data in [
             r#"{"parameters":{"level":{"input":"brain.waves"},"nobody":{"input":"sound.bass"},"colors":{"input":"sound.bass"},"bass":7}}"#,
+            r#"{"parameters":{"level":{"input":"sound.cover"},"bass":{"input":"sound.bass","when":{"param":"nobody","is":1}}}}"#,
             r#"{"parameters":[1]}"#,
             "3",
         ] {

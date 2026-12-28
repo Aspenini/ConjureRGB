@@ -1,5 +1,5 @@
 //! Start at login, and spotting other software that controls lights. Other programs are only
-//! ever named to the user, never stopped or reconfigured.
+//! ever named to the user here. The one that can be closed is in `aura`.
 
 use crate::wide;
 use std::io;

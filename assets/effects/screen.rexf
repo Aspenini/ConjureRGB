@@ -1,0 +1,98 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Screen",
+    "id": "org.conjurergb.screen",
+    "description": "The colors of what your main screen shows.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "screen"
+    ]
+  },
+  "duration": 10,
+  "parameters": [
+    {
+      "id": "layout",
+      "label": "Lights show",
+      "type": "choice",
+      "options": [
+        {
+          "id": "across",
+          "label": "Left to right",
+          "value": 0
+        },
+        {
+          "id": "same",
+          "label": "One color",
+          "value": 1
+        }
+      ],
+      "default": "across"
+    },
+    {
+      "id": "across",
+      "label": "Colors across",
+      "type": "palette",
+      "default": [
+        "#001a30",
+        "#00304a",
+        "#1a1a50"
+      ]
+    },
+    {
+      "id": "average",
+      "label": "Color of it all",
+      "type": "palette",
+      "default": [
+        "#00203a"
+      ]
+    }
+  ],
+  "layers": [
+    {
+      "type": "gradient",
+      "name": "Each part of the screen",
+      "palette": {
+        "stops": {
+          "param": "across"
+        },
+        "interpolation": "linear-srgb",
+        "wrap": "clamp"
+      }
+    },
+    {
+      "type": "gradient",
+      "name": "All of it",
+      "visible": {
+        "param": "layout"
+      },
+      "palette": {
+        "stops": {
+          "param": "average"
+        },
+        "wrap": "clamp"
+      }
+    }
+  ],
+  "extensionsUsed": [
+    "CONJURE_live"
+  ],
+  "extensions": {
+    "CONJURE_live": {
+      "parameters": {
+        "across": {
+          "input": "screen.across"
+        },
+        "average": {
+          "input": "screen.average"
+        }
+      }
+    }
+  }
+}

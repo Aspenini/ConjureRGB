@@ -25,12 +25,13 @@ fn main() {
 mod windows {
     use rgb_core::ipc::{self, LightingChange, Request, Response};
     use rgb_core::{Backend, LogLevel, Logger, Paths};
-    use rgb_daemon::{Engine, Environment, OpenSensor, StopReason};
+    use rgb_daemon::{CloseAura, Engine, Environment, OpenSensor, StopReason};
     use rgb_platform_windows::pipe::{BindError, Server};
-    use rgb_platform_windows::{apps, launch_sibling, sensors, shell, system};
+    use rgb_platform_windows::{apps, aura, launch_sibling, sensors, shell, system};
     use std::fs::File;
     use std::io::BufReader;
     use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     pub fn run() -> Result<(), String> {
@@ -60,11 +61,21 @@ mod windows {
         } else {
             Box::new(sensors::open)
         };
+        // One that is running once, and never the real one.
+        let running = AtomicBool::new(true);
+        let close_aura: CloseAura = if simulate {
+            Box::new(move || running.swap(false, Ordering::SeqCst).then_some(Ok(())))
+        } else {
+            Box::new(aura::close)
+        };
         let isolated = paths.instance.is_some();
         let engine = Arc::new(Engine::start(Environment {
             paths,
             backends,
             conflicts: Box::new(system::lighting_conflicts),
+            aura_installed: Box::new(move || !simulate && aura::installed()),
+            close_aura,
+            notify: Box::new(shell::notify),
             sensors,
             sound_apps: Box::new(apps::list),
             start_at_login: Box::new(move |on| {

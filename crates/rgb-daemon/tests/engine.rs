@@ -56,6 +56,9 @@ impl Rig {
             paths: paths.clone(),
             backends: vec![Box::new(backend.clone())],
             conflicts: Box::new(Vec::new),
+            aura_installed: Box::new(|| false),
+            close_aura: Box::new(|| None),
+            notify: Box::new(|_, _| {}),
             sound_apps: Box::new(|| {
                 vec![SoundApp { file: "Player.exe".into(), name: "Player".into() }]
             }),
@@ -336,6 +339,35 @@ fn deleting_the_selected_effect_falls_back() {
 }
 
 #[test]
+fn an_edited_effect_is_shown_at_once_and_kept() {
+    let rig = Rig::new("edit");
+    rig.enable(GPU);
+    let source = |color: &str| {
+        format!(
+            r#"{{"rexf":"1.0","metadata":{{"name":"Mine"}},"duration":1,
+            "layers":[{{"type":"solid","color":"{color}"}}]}}"#
+        )
+    };
+    let import = Request::ImportEffect { source: source("#ff0000"), select: true };
+    let Response::Imported { effect: id, .. } = rig.engine.handle(import) else { panic!() };
+    let shows = |color: Rgb| rig.mock(GPU).record().last.iter().all(|c| *c == color);
+    wait("red", || shows(Rgb::new(255, 0, 0)));
+    let edit = |effect: &str, source: String| {
+        rig.engine.handle(Request::EditEffect { effect: effect.into(), source })
+    };
+    let refused = |r: Response| matches!(r, Response::Error { .. });
+    assert!(!refused(edit(&id, source("#0000ff"))));
+    wait("blue", || shows(Rgb::new(0, 0, 255)));
+    assert!(refused(edit(&id, "{}".into())));
+    assert!(refused(edit("org.conjurergb.static", source("#0000ff"))));
+
+    rig.engine.stop(StopReason::Exit);
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    assert_eq!(rig.status().lighting.effect, id);
+    wait("blue again", || rig.mock(GPU).record().last.iter().all(|c| *c == Rgb::new(0, 0, 255)));
+}
+
+#[test]
 fn one_led_can_be_lit_alone_to_count_them() {
     let rig = Rig::new("one-led");
     let show = |zone: &str, index| {
@@ -463,6 +495,32 @@ fn only_the_chosen_app_is_followed() {
     choose(&Listen::Everything);
     wait("everything", || heard() == [app.clone(), Listen::Everything]);
     wait("one sensor", || rig.sensors.load(Ordering::SeqCst) == 1);
+}
+
+#[test]
+fn album_covers_are_looked_for_only_when_wanted() {
+    let rig = Rig::new("cover");
+    rig.lighting(effect("music"));
+    rig.enable(GPU);
+    let source = |source: &str| {
+        rig.ok(Request::SetParameter {
+            effect: "org.conjurergb.music".into(),
+            parameter: "source".into(),
+            value: Some(rexf::Value::Text(source.into())),
+        });
+    };
+    let sensors = |n| wait("the sensors", || rig.sensors.load(Ordering::SeqCst) == n);
+    let cover = || rig.status().live.is_some_and(|l| !l.cover.is_empty() && l.level > 0.0);
+    sensors(1);
+    source("cover");
+    sensors(2);
+    wait("the cover", cover);
+    source("own");
+    sensors(1);
+    wait("no cover", || !cover());
+    rig.lighting(effect("screen"));
+    wait("the screen", || rig.status().live.is_some_and(|l| l.screen.len() == 16));
+    sensors(1);
 }
 
 #[test]

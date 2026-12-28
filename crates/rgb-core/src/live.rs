@@ -1,5 +1,6 @@
 //! What some effects follow besides time: the sound the PC plays, temperature and power.
 
+use crate::Rgb;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
 
@@ -21,6 +22,12 @@ pub struct Live {
     /// Watts, once they are known.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cpu_power: Option<f32>,
+    /// What the main screen shows, from its left to its right side.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub screen: Vec<Rgb>,
+    /// The main colors on the cover of what is playing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cover: Vec<Rgb>,
     /// Why there are no readings, for people.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
@@ -32,6 +39,9 @@ pub enum Sense {
     Sound,
     GpuTemperature,
     CpuPower,
+    Screen,
+    /// The cover of what is playing.
+    Cover,
 }
 
 /// Whose sound to follow.

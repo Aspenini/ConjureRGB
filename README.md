@@ -40,12 +40,25 @@ icon in the notification area.
 
 - Found devices stay untouched until you switch them on under **Devices**.
 - Close other lighting software first. Two programs driving one device make it flicker.
+- **Close ASUS's lighting service**, under **Settings**, is off at first and shown only where that service
+  (`LightingService`) is installed. While a device is on, the engine then stops the service whenever it
+  finds it running, and says so in a notification. It asks the service to stop, as Windows itself does, and
+  never ends it by force. If it comes back three times in ten minutes, it is left alone. No other program is
+  ever closed. Windows asks once for permission, which lets your account stop this one service and nothing
+  else; turning the setting off takes that back. Do so before uninstalling.
 - Closing the window leaves the lights running, unless you turn that off under **Settings**.
 - **Profiles**, under **Settings**, are whole setups: the effects with their colors, speed and brightness, and
   which devices are on. Changes go into the one in use. Switch in the window or from the icon.
 - **From a picture**, beside an effect's colors, takes the main ones of a picture. You can also drop one
   on the window. The colors are made stronger, as pale ones look white on lights, and the picture itself
   is not kept. *Image* is an effect made for this.
+- **New** and **Edit a copy** open the effect editor. An effect is a stack of layers: one color, stripes,
+  rings or a wheel, each with its colors, movement, pulse and way of mixing with those below. The preview
+  and the lights follow every change, and changes are kept as they are made. Built-in effects stay as
+  they are.
+- *Screen* shows the colors of the main screen, from left to right or as one color.
+- *Music* can take its colors from the cover of what is playing, under **Colors from**. That needs a player
+  that shares its covers with Windows; without a cover the chosen colors are used.
 - **Test colors**, on a device that is on, shows plain red, green, blue and amber. It helps to set
   that device's gamma, and to tell a wrong color from a wrong effect.
 - `conjure.exe` does the same from a terminal: `conjure devices`, `conjure enable 2`,
@@ -64,6 +77,11 @@ what the PC plays, or only one app of your choice, and never a microphone. While
 nothing else is followed in its place. It turns that into a few loudness values
 at once, and stores or sends none of it.
 
+The same goes for the screen and for album covers: they are looked at only while an effect that is
+playing needs them. The graphics card makes the screen's picture small, the engine reduces it to 16 colors,
+and nothing else is kept. Of a cover, only the main colors are kept. Only the main screen is followed, and
+video that is protected against copying appears black.
+
 ## What it costs
 
 Measured on 2026-12-27 on Windows 11 with the release build, three simulated devices and 30 updates a
@@ -75,7 +93,10 @@ second. Real devices add the cost of their drivers.
 | Engine, static color | not measurable | 1.6 MB |
 | Window with live preview | 5.1 % | 132 MB |
 
-The engine never uses the graphics processor to draw. With the window closed, only the engine runs.
+The *Screen* effect adds 1.3 to 1.8 % of one core, 0.4 % of the graphics card and 135 MB of memory, most of it
+for the graphics driver, while it is playing. That was measured with one 4K screen in HDR mode and an RTX 5090.
+
+Otherwise the engine does not use the graphics processor. With the window closed, only the engine runs.
 
 ## Building
 
@@ -102,7 +123,7 @@ Build the window with `--features scenes` for snapshots: `ConjureRGB --snap out.
 | `rgb-devices` | The registry of known hardware IDs, and simulated devices |
 | `rgb-effects` | Effect library, clock, and mapping colors onto LEDs |
 | `rgb-backends` | Drivers: protocols, and Windows access to HID and NVIDIA's I²C bus |
-| `rgb-platform-windows` | Named pipe, tray icon, power events, start at sign-in, sound, temperature and power |
+| `rgb-platform-windows` | Named pipe, tray icon, power events, start at sign-in, sound, screen, album covers, temperature and power |
 | `rgb-daemon` | `conjured`, the engine |
 | `rgb-cli` | `conjure`, the command line |
 | `rgb-gui` | `ConjureRGB`, the window, made with [Rune](https://github.com/anomalyco/rune) |

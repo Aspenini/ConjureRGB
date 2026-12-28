@@ -13,4 +13,4 @@
 mod engine;
 mod worker;
 
-pub use engine::{Engine, Environment, OpenSensor, StopReason};
+pub use engine::{CloseAura, Engine, Environment, Notify, OpenSensor, StopReason};

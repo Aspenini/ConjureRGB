@@ -1,11 +1,11 @@
 //! The connection to the engine. It lives on its own thread, so the window never waits for the
 //! engine, and the engine never waits for the window.
 
-use crate::state::State;
+use crate::state::{Colors, State};
 use rgb_core::ipc::{EffectEntry, Request, Response, Status};
 use rgb_core::{Paths, SoundApp};
 use rgb_effects::main_colors;
-use rgb_platform_windows::{Client, picture, start_engine};
+use rgb_platform_windows::{Client, aura, picture, start_engine};
 use rune::AppHandle;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -39,15 +39,21 @@ pub enum News {
     },
     Effects(Vec<EffectEntry>),
     Imported {
+        effect: String,
         warnings: Vec<String>,
     },
     Report(String),
     SoundApps(Vec<SoundApp>),
-    /// The main colors of a picture, for a palette of an effect.
+    /// The main colors of a picture, for an effect.
     Picture {
         effect: String,
-        parameter: String,
+        target: Colors,
         colors: Result<Vec<rexf::Color>, String>,
+    },
+    /// Windows was asked to let this user close ASUS's lighting service, or no longer.
+    AuraAllowed {
+        on: bool,
+        result: Result<(), String>,
     },
     Problem(String),
     Lost(String),
@@ -74,13 +80,23 @@ impl Link {
         &self,
         path: PathBuf,
         effect: String,
-        parameter: String,
+        target: Colors,
         (least, most): (usize, usize),
     ) {
         let app = self.app.clone();
         std::thread::spawn(move || {
             let colors = picture::read(&path).map(|p| main_colors(&p, least, most));
-            let news = News::Picture { effect, parameter, colors };
+            let news = News::Picture { effect, target, colors };
+            app.update_if(move |s, tx| s.hear(news, tx));
+        });
+    }
+
+    /// Asks for permission to close ASUS's lighting service, or gives it back. On a thread of its
+    /// own, as Windows asks the user.
+    pub fn allow_aura(&self, on: bool) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let news = News::AuraAllowed { on, result: aura::allow(on) };
             app.update_if(move |s, tx| s.hear(news, tx));
         });
     }
@@ -200,7 +216,9 @@ impl Worker {
     fn answer(&self, response: Response) {
         match response {
             Response::Error { message } => self.tell(News::Problem(message)),
-            Response::Imported { warnings, .. } => self.tell(News::Imported { warnings }),
+            Response::Imported { effect, warnings } => {
+                self.tell(News::Imported { effect, warnings });
+            }
             Response::Diagnostics { report } => self.tell(News::Report(report)),
             Response::SoundApps { apps } => self.tell(News::SoundApps(apps)),
             _ => {}
@@ -238,6 +256,7 @@ fn replaces(new: &Request, old: &Request) -> bool {
             Request::SetParameter { effect: ne, parameter: np, .. },
             Request::SetParameter { effect: oe, parameter: op, .. },
         ) => ne == oe && np == op,
+        (Request::EditEffect { effect: n, .. }, Request::EditEffect { effect: o, .. }) => n == o,
         (Request::SetDevicePrefs { device: n, .. }, Request::SetDevicePrefs { device: o, .. }) => {
             n == o
         }

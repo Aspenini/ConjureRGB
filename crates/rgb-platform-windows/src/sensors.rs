@@ -1,13 +1,13 @@
 //! What effects can follow besides time. Each sensor reads on a thread of its own, so the engine
 //! never waits for Windows or a driver.
 
-use crate::{nvml, power, sound};
-use rgb_core::{Listen, Live, Sense, Sensor};
+use crate::{cover, nvml, power, screen, sound};
+use rgb_core::{Listen, Live, Rgb, Sense, Sensor};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
-/// Starts following `sense`, for sound that of `listen`. It stops when the sensor is dropped.
+/// Starts following `sense`, for sound and covers those of `listen`. It stops when the sensor is dropped.
 pub fn open(sense: Sense, listen: &Listen) -> Box<dyn Sensor> {
     let shared = Arc::new(Shared::default());
     let theirs = shared.clone();
@@ -16,6 +16,8 @@ pub fn open(sense: Sense, listen: &Listen) -> Box<dyn Sensor> {
         Sense::Sound => ("sound", sound::follow),
         Sense::GpuTemperature => ("temperature", |shared, _| nvml::follow(shared)),
         Sense::CpuPower => ("power", |shared, _| power::follow(shared)),
+        Sense::Screen => ("screen", |shared, _| screen::follow(shared)),
+        Sense::Cover => ("cover", cover::follow),
     };
     let started = std::thread::Builder::new()
         .name(name.into())
@@ -24,7 +26,7 @@ pub fn open(sense: Sense, listen: &Listen) -> Box<dyn Sensor> {
     if let Err(e) = started {
         shared.fail(format!("Windows did not start a thread: {e}"));
     }
-    Box::new(Follower { sense, shared, shown: None, at: Instant::now() })
+    Box::new(Follower { sense, shared, shown: None, colors: Vec::new(), at: Instant::now() })
 }
 
 /// Where a sensor's thread leaves its latest readings.
@@ -65,6 +67,8 @@ struct Follower {
     shared: Arc<Shared>,
     /// The temperature or power shown last, which glides from one reading to the next.
     shown: Option<f32>,
+    /// The colors shown last, which glide too.
+    colors: Vec<[f32; 3]>,
     at: Instant,
 }
 
@@ -79,7 +83,22 @@ impl Sensor for Follower {
             });
             self.shown
         };
+        let colors = &mut self.colors;
+        let mut blend = |now: &[Rgb], seconds: f32| -> Vec<Rgb> {
+            let goal = now.iter().map(|c| [c.r, c.g, c.b].map(f32::from));
+            if colors.len() == now.len() {
+                let part = 1.0 - (-passed / seconds).exp();
+                for (shown, goal) in colors.iter_mut().zip(goal) {
+                    shown.iter_mut().zip(goal).for_each(|(s, g)| *s += (g - *s) * part);
+                }
+            } else {
+                *colors = goal.collect();
+            }
+            colors.iter().map(|c| c.map(|v| v.round() as u8).into()).collect()
+        };
         match self.sense {
+            Sense::Screen => live.screen = blend(&latest.screen, 0.12),
+            Sense::Cover => live.cover = blend(&latest.cover, 0.6),
             Sense::Sound => {
                 (live.level, live.bass) = (latest.level, latest.bass);
                 (live.middle, live.treble) = (latest.middle, latest.treble);

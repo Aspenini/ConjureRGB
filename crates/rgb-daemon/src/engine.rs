@@ -14,11 +14,21 @@ use std::time::{Duration, Instant};
 pub type OpenSensor = Box<dyn Fn(Sense, &Listen) -> Box<dyn Sensor> + Send + Sync>;
 
 /// What the engine needs from the program around it.
+/// Stops ASUS's lighting service. `None` if it is not running.
+pub type CloseAura = Box<dyn Fn() -> Option<Result<(), String>> + Send + Sync>;
+
+/// Shows a title and a text outside of the window.
+pub type Notify = Box<dyn Fn(&str, &str) + Send + Sync>;
+
 pub struct Environment {
     pub paths: Paths,
     pub backends: Vec<Box<dyn Backend>>,
     /// Names other lighting software that is running.
     pub conflicts: Box<dyn Fn() -> Vec<String> + Send + Sync>,
+    pub aura_installed: Box<dyn Fn() -> bool + Send + Sync>,
+    /// Called only while the user wants it closed.
+    pub close_aura: CloseAura,
+    pub notify: Notify,
     /// Starts following sound or a temperature. Called only while an effect needs it.
     pub sensors: OpenSensor,
     /// The apps whose sound could be followed.
@@ -67,6 +77,20 @@ struct Shared {
     tasks: Sender<Task>,
 }
 
+/// How often to look whether ASUS's lighting service runs, while it is to be closed.
+const AURA_CHECK: Duration = Duration::from_secs(3);
+/// When it was closed this often within this time, something keeps starting it.
+const AURA_TRIES: (usize, Duration) = (3, Duration::from_secs(600));
+
+/// Keeps ASUS's lighting service closed.
+#[derive(Default)]
+struct AuraWatch {
+    next: Option<Instant>,
+    closed: Vec<Instant>,
+    /// It did not work, and the user has been told.
+    given_up: bool,
+}
+
 enum Task {
     Scan,
     /// Scan shortly, because a device dropped out or may still be waking up.
@@ -86,6 +110,7 @@ struct State {
     devices: BTreeMap<String, Device>,
     conflicts: Vec<String>,
     conflicts_at: Instant,
+    aura: bool,
     revision: u64,
     effects_revision: u64,
     scanning: bool,
@@ -106,6 +131,8 @@ struct Device {
     generation: u64,
     layout: Layout,
     correction: Correction,
+    /// For the color it is left with, which has a brightness of its own.
+    ending: Correction,
     /// The frame being rendered, and the last one handed to the worker.
     frame: Vec<Rgb>,
     shown: Vec<Rgb>,
@@ -171,7 +198,13 @@ impl Device {
         if self.is_running()
             && let Some(worker) = &self.worker
         {
-            worker.finish(action.supported_by(&self.info.exit_actions));
+            let action = match action.supported_by(&self.info.exit_actions) {
+                ExitAction::StaticColor { color: c } => {
+                    ExitAction::StaticColor { color: self.ending.apply([c.r, c.g, c.b]) }
+                }
+                other => other,
+            };
+            worker.finish(action);
         }
         self.stop_showing();
         self.state = state;
@@ -225,6 +258,7 @@ impl Engine {
             live: None,
             devices: BTreeMap::new(),
             conflicts: Vec::new(),
+            aura: false,
             conflicts_at: now,
             revision: 1,
             effects_revision: 1,
@@ -367,10 +401,11 @@ impl State {
     /// Applies a device's preferences to how it is drawn.
     fn arrange(&mut self, id: &str) {
         let Some(device) = self.devices.get_mut(id) else { return };
-        let default = DevicePrefs::default();
+        let default = DevicePrefs::first(&device.info);
         let prefs = self.config.devices.get(id).unwrap_or(&default);
         device.layout = Layout::new(&device.info.zones, prefs);
         device.correction = Correction::new(prefs, self.config.lighting.now().brightness);
+        device.ending = Correction::new(&DevicePrefs { brightness: 1.0, ..prefs.clone() }, 1.0);
         device.stale = true;
     }
 
@@ -450,7 +485,10 @@ impl State {
     fn status(&self) -> Status {
         let devices = self.devices.iter().map(|(id, d)| DeviceStatus {
             info: d.info.clone(),
-            prefs: self.config.devices.get(id).cloned().unwrap_or_default(),
+            prefs: {
+                let chosen = self.config.devices.get(id).cloned();
+                chosen.unwrap_or_else(|| DevicePrefs::first(&d.info))
+            },
             state: d.state.clone(),
             writes: d.worker.as_ref().map_or(0, Worker::writes),
             only: d
@@ -472,6 +510,7 @@ impl State {
             profiles: self.config.profiles(),
             devices: devices.collect(),
             conflicts: self.conflicts.clone(),
+            aura: self.aura,
             scanning: self.scanning,
             live: self.live.clone(),
             notice: self.notice.clone(),
@@ -537,8 +576,10 @@ impl Shared {
 
     fn keep_house(self: &Arc<Self>, inbox: &Receiver<Task>) {
         let (mut scan_at, mut save_at) = (None::<Instant>, None::<Instant>);
+        let mut aura = AuraWatch::default();
         loop {
-            let next = scan_at.into_iter().chain(save_at).min();
+            self.watch_aura(&mut aura);
+            let next = scan_at.into_iter().chain(save_at).chain(aura.next).min();
             let task = match next {
                 Some(at) => inbox.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => inbox.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -563,22 +604,88 @@ impl Shared {
     }
 
     fn save(&self) {
-        let config = self.lock().config.clone();
-        if let Err(e) = config.save(&self.environment.paths.config_file()) {
-            self.log.warn(format_args!("settings could not be saved: {e}"));
+        let (config, effects) = {
             let mut state = self.lock();
-            state.notice = Some(format!("Settings could not be saved: {e}"));
+            (state.config.clone(), state.library.save())
+        };
+        let settings = config.save(&self.environment.paths.config_file());
+        let problems = [
+            settings.err().map(|e| format!("Settings could not be saved: {e}")),
+            effects.err().map(|e| format!("An edited effect could not be saved: {e}")),
+        ];
+        for problem in problems.into_iter().flatten() {
+            self.log.warn(format_args!("{problem}"));
+            let mut state = self.lock();
+            state.notice = Some(problem);
             state.touch();
+        }
+    }
+
+    /// Closes ASUS's lighting service if it is time to look, the user wants that, and there is a
+    /// device it could get in the way of.
+    fn watch_aura(self: &Arc<Self>, watch: &mut AuraWatch) {
+        let wanted = {
+            let state = self.lock();
+            let any = state.config.devices.values().any(|d| d.enabled);
+            state.config.settings.close_aura && any && !state.stopping
+        };
+        if !wanted {
+            *watch = AuraWatch::default();
+            return;
+        }
+        let now = Instant::now();
+        if watch.given_up || watch.next.is_some_and(|at| at > now) {
+            return;
+        }
+        watch.next = Some(now + AURA_CHECK);
+        let Some(result) = (self.environment.close_aura)() else { return };
+        let (tries, within) = AURA_TRIES;
+        watch.closed.retain(|at| now.duration_since(*at) < within);
+        watch.closed.push(now);
+        let (title, text) = match &result {
+            Err(e) => ("ASUS lighting could not be closed", e.as_str()),
+            Ok(()) if watch.closed.len() < tries => (
+                "ASUS lighting was running",
+                "ConjureRGB closed it so that they don't fight over your lights.",
+            ),
+            Ok(()) => (
+                "ASUS lighting keeps coming back",
+                "ConjureRGB closed it again, but will now leave it alone. Turn its lighting off \
+                 in Armoury Crate.",
+            ),
+        };
+        watch.given_up = result.is_err() || watch.closed.len() >= tries;
+        if watch.given_up {
+            watch.next = None;
+        }
+        self.log.info(format_args!("{title}. {text}"));
+        (self.environment.notify)(title, text);
+        let conflicts = (self.environment.conflicts)();
+        let mut state = self.lock();
+        state.conflicts = conflicts;
+        state.touch();
+        if result.is_ok() {
+            // It may have left colors or settings of its own on the board.
+            for device in state.devices.values_mut().filter(|d| d.info.manufacturer == "ASUS") {
+                if device.is_running() {
+                    device.finish(ExitAction::KeepLast, DeviceState::Off);
+                } else if matches!(device.state, DeviceState::Failed { .. }) {
+                    device.turn_on();
+                }
+            }
+            self.start_enabled(&mut state);
         }
     }
 
     fn scan(self: &Arc<Self>) {
         let found: Vec<_> = self.environment.backends.iter().map(|b| b.detect()).collect();
         let conflicts = (self.environment.conflicts)();
+        let aura = (self.environment.aura_installed)();
         let mut state = self.lock();
         if state.stopping {
             return;
         }
+        state.aura = aura;
         state.conflicts = conflicts;
         state.conflicts_at = Instant::now();
         state.scanning = false;
@@ -648,6 +755,7 @@ impl Shared {
             generation: 0,
             layout: Layout::default(),
             correction: Correction::new(&DevicePrefs::default(), 1.0),
+            ending: Correction::new(&DevicePrefs::default(), 1.0),
             frame: Vec::new(),
             shown: Vec::new(),
             stale: true,
@@ -803,7 +911,9 @@ impl Shared {
                 let lighting = &state.config.lighting;
                 if lighting.listen != before.listen {
                     // It is opened again for the new choice.
-                    state.sensors.retain(|(sense, _)| *sense != Sense::Sound);
+                    state
+                        .sensors
+                        .retain(|(sense, _)| !matches!(sense, Sense::Sound | Sense::Cover));
                 }
                 let restart = lighting.effect != before.effect;
                 let (playback, played) = (lighting.now(), before.now());
@@ -841,7 +951,8 @@ impl Shared {
             }
             Request::SetDeviceEnabled { device: id, enabled, accept_experimental } => {
                 let device = state.devices.get_mut(&id).ok_or("there is no such device")?;
-                let prefs = state.config.devices.entry(id.clone()).or_default();
+                let prefs = state.config.devices.entry(id.clone());
+                let prefs = prefs.or_insert_with(|| DevicePrefs::first(&device.info));
                 if enabled {
                     match &device.info.support {
                         Support::Unsupported { reason } => {
@@ -958,7 +1069,9 @@ impl Shared {
                             || config.devices.get(id).is_some_and(|p| p.enabled)
                     });
                     if state.config.lighting.listen != before.lighting.listen {
-                        state.sensors.retain(|(sense, _)| *sense != Sense::Sound);
+                        state
+                            .sensors
+                            .retain(|(sense, _)| !matches!(sense, Sense::Sound | Sense::Cover));
                     }
                     state.load_player();
                     state.clock.restart(now);
@@ -990,6 +1103,14 @@ impl Shared {
                     state.update_rate(now);
                 }
                 response = Response::Imported { effect, warnings };
+            }
+            Request::EditEffect { effect, source } => {
+                state.library.replace(&effect, &source)?;
+                state.config.lighting.parameters.remove(&effect);
+                state.effects_revision += 1;
+                if effect == state.config.lighting.effect {
+                    state.load_player();
+                }
             }
             Request::DeleteEffect { effect } => {
                 state.library.delete(&effect)?;

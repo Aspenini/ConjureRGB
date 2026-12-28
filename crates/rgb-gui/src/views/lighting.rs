@@ -1,7 +1,8 @@
+use super::editor;
 use super::lifecycle::{MENU, choose};
 use super::{ask, color_button, heading, muted, picker, scroller, setting, slider, strong};
 use crate::icons;
-use crate::state::{ColorTarget, State};
+use crate::state::{ColorTarget, Colors, State};
 use crate::theme::{PAGE, stage};
 use rexf::{ParameterKind, Value};
 use rgb_core::ipc::{EffectEntry, LightingChange};
@@ -11,17 +12,14 @@ use rune::{Color, Cx, El, FileDialogOptions, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
 
 const STAGE_HEIGHT: f32 = 212.0;
-const LIST: f32 = 268.0;
+pub const LIST: f32 = 268.0;
 
 pub fn view(s: &State, cx: &Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     s.preview.set_size(cx.window_width() - PAGE * 2.0, STAGE_HEIGHT);
-    let lower = row()
-        .w_full()
-        .grow(1.0)
-        .min_h(0.0)
-        .gap(40.0)
-        .child(effects(s, k))
-        .child(scroller("controls", k, controls(s, k, layer).pb(PAGE)).grow(1.0));
+    let lower = row().w_full().grow(1.0).min_h(0.0).gap(40.0).children(match &s.editor {
+        Some(e) => editor::panels(s, k, e),
+        None => [effects(s, k), scroller("controls", k, controls(s, k, layer).pb(PAGE)).grow(1.0)],
+    });
     col()
         .key("lighting")
         .w_full()
@@ -93,6 +91,10 @@ fn now_playing(s: &State, k: &Kit) -> El {
             s.change(LightingChange { paused: Some(!paused), ..Default::default() });
         })
         .child(if paused { icons::play(20.0, k.c.page) } else { icons::pause(20.0, k.c.page) });
+    let bar = row().w_full().h(48.0).gap(16.0).center_y().child(play);
+    if let Some(e) = &s.editor {
+        return bar.children(editor::title(k, e));
+    }
     let metadata = s.current().map(|e| &e.document.metadata);
     let words = col()
         .grow(1.0)
@@ -110,12 +112,23 @@ fn now_playing(s: &State, k: &Kit) -> El {
                 .and_then(|m| m.description.clone())
                 .map(|d| text(d).font(k.ty.ui).color(k.c.text_muted).truncate()),
         );
-    row()
-        .w_full()
-        .gap(16.0)
-        .center_y()
-        .child(play)
-        .child(words)
+    let edit = if s.current().is_some_and(|e| e.built_in) { "Edit a copy" } else { "Edit" };
+    let can_edit = s.is_connected() && s.current().is_some();
+    bar.child(words)
+        .child(
+            Button::new("New")
+                .disabled(!s.is_connected())
+                .on_press(|s: &mut State| s.new_effect())
+                .build(k)
+                .key("new-effect"),
+        )
+        .child(
+            Button::new(edit)
+                .disabled(!can_edit)
+                .on_press(|s: &mut State| s.edit_effect())
+                .build(k)
+                .key("edit-effect"),
+        )
         .child(Button::new("Import").on_press(import).build(k))
         .child(Button::new("Export").disabled(s.current().is_none()).on_press(export).build(k))
 }
@@ -137,14 +150,14 @@ fn import(_: &mut State, tx: &mut Tx) {
     });
 }
 
-fn pick_picture(parameter: String, tx: &mut Tx) {
+fn pick_picture(target: Colors, tx: &mut Tx) {
     let options = FileDialogOptions {
         title: "Use the colors of a picture".into(),
         filters: vec![("Pictures".into(), EXTENSIONS.map(String::from).to_vec())],
         ..Default::default()
     };
     tx.open_file(options, move |s: &mut State, answer, tx| match answer {
-        Ok(Some(path)) => s.use_picture(&path, Some(&parameter)),
+        Ok(Some(path)) => s.use_picture(&path, Some(&target)),
         Ok(None) => {}
         Err(e) => s.say(format!("The file dialog did not open: {e}"), true, tx),
     });
@@ -262,8 +275,8 @@ fn controls(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .into_iter()
         .flat_map(|d| d.parameters.iter().filter(|p| !rgb_effects::is_live(d, &p.id)))
         .collect();
-    let follows = document.and_then(|d| following(s, d));
-    let hears = document.is_some_and(|d| rgb_effects::senses(d).contains(&Sense::Sound));
+    let follows = following(s);
+    let hears = s.senses().contains(&Sense::Sound);
     let source = hears.then(|| listen_to(s, k, layer));
     let reset = s.is_customized().then(|| {
         Button::new("Reset")
@@ -321,8 +334,11 @@ fn listen_to(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
 }
 
 /// What the effect follows and how that is going, for effects that follow anything.
-fn following(s: &State, document: &rexf::Document) -> Option<String> {
-    let sense = *rgb_effects::senses(document).first()?;
+pub fn following(s: &State) -> Option<String> {
+    let senses = s.senses();
+    if senses.is_empty() {
+        return None;
+    }
     let live = match &s.status.live {
         Some(live) => live,
         None if s.status.lighting.paused => return Some("Paused.".into()),
@@ -331,19 +347,33 @@ fn following(s: &State, document: &rexf::Document) -> Option<String> {
     if let Some(problem) = &live.problem {
         return Some(problem.clone());
     }
-    Some(match (sense, live.gpu_temperature.or(live.cpu_power)) {
-        (Sense::Sound, _) => {
+    let about = |sense: &Sense| match sense {
+        Sense::Sound => {
             let whose = match &s.status.lighting.listen {
                 Listen::App(app) => format!("only to {}", app.name),
                 Listen::Everything => "to what this PC plays".into(),
             };
             format!("Listening {whose}, not to a microphone. Nothing is recorded.")
         }
-        (Sense::GpuTemperature, Some(now)) => format!("The graphics card is at {now:.0} °C."),
-        (Sense::GpuTemperature, None) => "Reading the graphics card's temperature.".into(),
-        (Sense::CpuPower, Some(now)) => format!("The processor is using {now:.0} watts."),
-        (Sense::CpuPower, None) => "Reading how much power the processor uses.".into(),
-    })
+        Sense::Cover if live.cover.is_empty() => {
+            "There is no album cover right now, so your colors are used. Not every player shares \
+             its covers with Windows."
+                .into()
+        }
+        Sense::Cover => "The colors are from the album cover of what is playing.".into(),
+        Sense::Screen => "Following your main screen. Only its average colors are used, and \
+                          nothing is recorded."
+            .into(),
+        Sense::GpuTemperature => match live.gpu_temperature {
+            Some(now) => format!("The graphics card is at {now:.0} °C."),
+            None => "Reading the graphics card's temperature.".into(),
+        },
+        Sense::CpuPower => match live.cpu_power {
+            Some(now) => format!("The processor is using {now:.0} watts."),
+            None => "Reading how much power the processor uses.".into(),
+        },
+    };
+    Some(senses.iter().map(about).collect::<Vec<_>>().join(" "))
 }
 
 pub fn percent(v: f64) -> String {
@@ -390,9 +420,10 @@ fn parameter(s: &State, k: &Kit, p: &rexf::Parameter) -> El {
                 });
             setting(k, label, None, control.build(k))
         }
-        (ParameterKind::Color { .. }, _) => palette(s, k, p, 1, 1),
+        (ParameterKind::Color { .. }, _) => palette(s, k, &Colors::Parameter(id), label, (1, 1)),
         (ParameterKind::Palette { min_stops, max_stops, .. }, _) => {
-            palette(s, k, p, min_stops.unwrap_or(1), max_stops.unwrap_or(16).min(16))
+            let count = (min_stops.unwrap_or(1), max_stops.unwrap_or(16).min(16));
+            palette(s, k, &Colors::Parameter(id), label, count)
         }
         _ => el(),
     };
@@ -403,43 +434,43 @@ fn parameter(s: &State, k: &Kit, p: &rexf::Parameter) -> El {
     .key(format!("parameter-{}", p.id))
 }
 
-fn trim(v: f64) -> String {
+pub fn trim(v: f64) -> String {
     ((v * 100.0).round() / 100.0).to_string()
 }
 
 /// A row of colours, and the picker for the one that is open.
-fn palette(s: &State, k: &Kit, p: &rexf::Parameter, min: usize, max: usize) -> El {
-    let stops = s.stops(&p.id);
+pub fn palette(s: &State, k: &Kit, of: &Colors, label: &str, (min, max): (usize, usize)) -> El {
+    let stops = s.stops(of);
     let count = stops.len();
     let dots = stops.iter().enumerate().map(|(i, stop)| {
         let [r, g, b] = stop.color.to_rgb8();
-        let name = if count == 1 { p.label().to_string() } else { format!("Color {}", i + 1) };
-        let target = ColorTarget::Parameter(p.id.clone(), i);
+        let name = if count == 1 { label.to_string() } else { format!("Color {}", i + 1) };
+        let target = ColorTarget::Stop(of.clone(), i);
         color_button(s, k, target, Color::srgb_u8(r, g, b), name)
     });
     let open = match s.color.as_ref().map(|c| &c.target) {
-        Some(ColorTarget::Parameter(id, i)) if *id == p.id => Some(*i),
+        Some(ColorTarget::Stop(open, i)) if open == of => Some(*i),
         _ => None,
     };
     let tools = open.filter(|_| max > 1).map(|i| {
-        let button = |label: &str, off: bool, f: fn(&mut State, &str, usize)| {
-            let id = p.id.clone();
-            Button::new(label).disabled(off).on_press(move |s: &mut State| f(s, &id, i)).build(k)
+        let button = |label: &str, off: bool, f: fn(&mut State, &Colors, usize)| {
+            let of = of.clone();
+            Button::new(label).disabled(off).on_press(move |s: &mut State| f(s, &of, i)).build(k)
         };
         col()
             .gap(6.0)
-            .child(button("Add after", count >= max, |s, id, i| s.insert_stop(id, i)))
-            .child(button("Move left", i == 0, |s, id, i| s.move_stop(id, i, i - 1)))
-            .child(button("Move right", i + 1 >= count, |s, id, i| s.move_stop(id, i, i + 1)))
-            .child(button("Remove", count <= min, |s, id, i| s.remove_stop(id, i)))
+            .child(button("Add after", count >= max, |s, of, i| s.insert_stop(of, i)))
+            .child(button("Move left", i == 0, |s, of, i| s.move_stop(of, i, i - 1)))
+            .child(button("Move right", i + 1 >= count, |s, of, i| s.move_stop(of, i, i + 1)))
+            .child(button("Remove", count <= min, |s, of, i| s.remove_stop(of, i)))
     });
-    let editor = picker(s, k, |t| matches!(t, ColorTarget::Parameter(id, _) if *id == p.id))
+    let editor = picker(s, k, |t| matches!(t, ColorTarget::Stop(open, _) if open == of))
         .map(|e| row().pt(10.0).gap(20.0).child(e).children(tools));
     let from_picture = (max > 1).then(|| {
-        let id = p.id.clone();
+        let of = of.clone();
         Button::new("From a picture")
             .variant(ButtonVariant::GhostMuted)
-            .on_press(move |_: &mut State, tx: &mut Tx| pick_picture(id.clone(), tx))
+            .on_press(move |_: &mut State, tx: &mut Tx| pick_picture(of.clone(), tx))
             .build(k)
             .key("from-picture")
     });
@@ -448,7 +479,7 @@ fn palette(s: &State, k: &Kit, p: &rexf::Parameter, min: usize, max: usize) -> E
         .h(24.0)
         .center_y()
         .justify_between()
-        .child(text(p.label().to_string()).font(k.ty.ui).color(k.c.text_base))
+        .child(text(label.to_string()).font(k.ty.ui).color(k.c.text_base))
         .children(from_picture);
     col()
         .w_full()

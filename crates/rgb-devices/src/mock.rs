@@ -60,8 +60,8 @@ impl Control for MockDevice {
     }
 }
 
-/// Made-up readings: a beat twice a second with a tune, and a card and a processor that get busy
-/// and rest.
+/// Made-up readings: a beat twice a second with a tune and a cover, a card and a processor that get
+/// busy and rest, and a red ball going back and forth on a blue screen.
 pub struct MockSensor {
     sense: Sense,
     start: std::time::Instant,
@@ -88,6 +88,17 @@ impl Sensor for MockSensor {
             }
             Sense::GpuTemperature => live.gpu_temperature = Some(60.0 - 22.0 * (t * 0.3).cos()),
             Sense::CpuPower => live.cpu_power = Some(100.0 - 65.0 * (t * 0.7).cos()),
+            Sense::Screen => {
+                let ball = 7.5 + 7.5 * t.sin();
+                let near = |i: u8| (1.0 - (f32::from(i) - ball).abs() / 3.0).max(0.0);
+                let color = |i| Rgb::new((near(i) * 255.0) as u8, 0, (90.0 - near(i) * 90.0) as u8);
+                live.screen = (0..16).map(color).collect();
+            }
+            Sense::Cover => {
+                live.cover = [(255, 90, 0), (255, 0, 60), (90, 0, 200)]
+                    .map(|(r, g, b)| Rgb::new(r, g, b))
+                    .into();
+            }
         }
     }
 }
@@ -115,6 +126,7 @@ impl MockBackend {
                 zones,
                 exit_actions: exits.into(),
                 max_fps: 60.0,
+                gamma: 1.0,
                 icon: None,
             })
         };

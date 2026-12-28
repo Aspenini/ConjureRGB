@@ -3,13 +3,14 @@
 #![cfg(windows)]
 
 use rgb_backends::asus_neo::{self, Port, Report};
-use rgb_core::config::{DevicePrefs, ZonePrefs};
+use rgb_core::config::{DevicePrefs, Settings, ZonePrefs};
 use rgb_core::ipc::*;
 use rgb_core::*;
-use rgb_daemon::{Engine, Environment, StopReason};
+use rgb_daemon::{CloseAura, Engine, Environment, Notify, StopReason};
 use rgb_devices::mock::MockSensor;
 use rgb_devices::registry::{HidId, find_hid};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -71,6 +72,7 @@ impl Backend for Bus {
             zones: (entry.zones)(),
             exit_actions: entry.exit_actions.into(),
             max_fps: entry.max_fps,
+            gamma: entry.gamma,
             icon: None,
         };
         Ok(vec![Detected { info, open: Some(Box::new(self.clone())) }])
@@ -98,12 +100,19 @@ impl Bus {
 }
 
 fn start(name: &str, bus: &Bus) -> Engine {
+    start_with(name, bus, Box::new(|| None), Box::new(|_, _| {}))
+}
+
+fn start_with(name: &str, bus: &Bus, close_aura: CloseAura, notify: Notify) -> Engine {
     let dir = std::env::temp_dir().join(format!("conjure-board-{name}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let engine = Engine::start(Environment {
         paths: Paths { config: dir.clone(), data: dir, instance: None },
         backends: vec![Box::new(bus.clone())],
         conflicts: Box::new(Vec::new),
+        aura_installed: Box::new(|| true),
+        close_aura,
+        notify,
         sensors: Box::new(|sense, _| Box::new(MockSensor::new(sense))),
         sound_apps: Box::new(Vec::new),
         start_at_login: Box::new(|_| Ok(())),
@@ -134,6 +143,94 @@ fn enable(engine: &Engine, accept_experimental: bool) -> Response {
 
 fn ok(engine: &Engine, request: Request) {
     assert_eq!(engine.handle(request), Response::Ok);
+}
+
+#[test]
+fn asus_lighting_is_closed_only_when_wanted() {
+    let running = Arc::new(AtomicBool::new(true));
+    let tries = Arc::new(AtomicUsize::new(0));
+    let notes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (r, t, n) = (running.clone(), tries.clone(), notes.clone());
+    let close = Box::new(move || {
+        t.fetch_add(1, Ordering::SeqCst);
+        r.swap(false, Ordering::SeqCst).then_some(Ok(()))
+    });
+    let notify = Box::new(move |title: &str, _: &str| n.lock().unwrap().push(title.into()));
+    let bus = Bus::default();
+    let engine = start_with("aura", &bus, close, notify);
+    assert!(status(&engine).aura);
+    assert_eq!(enable(&engine, true), Response::Ok);
+    wait("the board to start", || status(&engine).devices[0].state == DeviceState::Active);
+    assert_eq!(tries.load(Ordering::SeqCst), 0, "it is left alone unless asked for");
+
+    // The board is set up once more, as the service may have left something on it.
+    let setups = || bus.0.lock().unwrap().iter().filter(|p| p[1] == 0x21).count();
+    assert_eq!(setups(), 1);
+    let set = |on| {
+        let settings = Settings { close_aura: on, ..status(&engine).settings };
+        ok(&engine, Request::SetSettings { settings });
+    };
+    set(true);
+    wait("the service to be closed", || !running.load(Ordering::SeqCst));
+    wait("the board to start again", || setups() == 2);
+    wait("the user to be told", || *notes.lock().unwrap() == ["ASUS lighting was running"]);
+
+    set(false);
+    std::thread::sleep(Duration::from_millis(50));
+    running.store(true, Ordering::SeqCst);
+    let before = tries.load(Ordering::SeqCst);
+    ok(&engine, prefs(ExitAction::KeepLast));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(tries.load(Ordering::SeqCst), before, "nor after it was turned off");
+}
+
+#[test]
+fn asus_lighting_that_cannot_be_closed_is_reported_once() {
+    let tries = Arc::new(AtomicUsize::new(0));
+    let notes = Arc::new(Mutex::new(Vec::<String>::new()));
+    let (t, n) = (tries.clone(), notes.clone());
+    let close = Box::new(move || {
+        t.fetch_add(1, Ordering::SeqCst);
+        Some(Err("not allowed".to_string()))
+    });
+    let notify = Box::new(move |_: &str, text: &str| n.lock().unwrap().push(text.into()));
+    let bus = Bus::default();
+    let engine = start_with("aura-refused", &bus, close, notify);
+    let settings = Settings { close_aura: true, ..status(&engine).settings };
+    ok(&engine, Request::SetSettings { settings });
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(tries.load(Ordering::SeqCst), 0, "no device is on that it could disturb");
+    assert_eq!(enable(&engine, true), Response::Ok);
+    wait("the user to be told", || *notes.lock().unwrap() == ["not allowed"]);
+    std::thread::sleep(Duration::from_millis(3500));
+    assert_eq!(tries.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn it_starts_with_the_gamma_its_leds_need() {
+    let engine = start("gamma", &Bus::default());
+    let gamma = || status(&engine).devices[0].prefs.gamma;
+    assert_eq!(gamma(), 2.5);
+    assert_eq!(enable(&engine, true), Response::Ok);
+    assert_eq!(gamma(), 2.5, "turning it on keeps it");
+    // It is only where it starts.
+    let prefs = DevicePrefs { gamma: 1.8, ..status(&engine).devices[0].prefs.clone() };
+    ok(&engine, Request::SetDevicePrefs { device: ID.into(), prefs: Box::new(prefs) });
+    assert_eq!(gamma(), 1.8);
+}
+
+#[test]
+fn the_color_it_is_left_with_is_corrected_too() {
+    let bus = Bus::default();
+    let engine = start("ending", &bus);
+    let orange = ExitAction::StaticColor { color: Rgb::new(255, 128, 0) };
+    let Request::SetDevicePrefs { device, mut prefs } = prefs(orange) else { panic!() };
+    (prefs.gamma, prefs.brightness) = (2.5, 0.5);
+    ok(&engine, Request::SetDevicePrefs { device, prefs });
+    assert_eq!(enable(&engine, true), Response::Ok);
+    wait("the board to start", || bus.header(2)[0].is_some());
+    engine.stop(StopReason::Exit);
+    assert_eq!(bus.header(0)[0], Some([255, 46, 0]), "less green, and as bright as chosen");
 }
 
 /// 12 LEDs on header 1 and 7 on header 3.

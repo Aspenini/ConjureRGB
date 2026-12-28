@@ -5,6 +5,8 @@ use crate::wide;
 use std::cell::RefCell;
 use std::io;
 use std::ptr::{null, null_mut};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicIsize, Ordering};
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Power::{
@@ -34,6 +36,7 @@ pub trait Events {
 const KEY_SELECT: u32 = NIN_SELECT | 1;
 const TRAY: u32 = WM_APP + 1;
 const QUIT: u32 = WM_APP + 2;
+const NOTE: u32 = WM_APP + 3;
 const DEVICE_TIMER: usize = 1;
 /// One plug event arrives as a burst of messages; act once it has settled.
 const DEVICE_SETTLE_MS: u32 = 750;
@@ -54,6 +57,39 @@ struct Context {
 
 thread_local! {
     static CONTEXT: RefCell<Option<std::rc::Rc<Context>>> = const { RefCell::new(None) };
+}
+
+/// The window, once there is one, and what is still to be said from its icon.
+static WINDOW: AtomicIsize = AtomicIsize::new(0);
+static NOTES: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Shows a notification from the tray icon, as soon as there is one. Can be called from any
+/// thread, also before [`run`].
+pub fn notify(title: &str, text: &str) {
+    NOTES.lock().unwrap_or_else(|e| e.into_inner()).push((title.into(), text.into()));
+    let window = WINDOW.load(Ordering::SeqCst);
+    if window != 0 {
+        unsafe { PostMessageW(window as HWND, NOTE, 0, 0) };
+    }
+}
+
+unsafe fn show_notes(window: HWND) {
+    let mut notes = NOTES.lock().unwrap_or_else(|e| e.into_inner());
+    // Without an icon, such as before the taskbar is there, they wait for it.
+    notes.retain(|(title, text)| unsafe {
+        let mut data = icon_data(window);
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        fill(&mut data.szInfoTitle, title);
+        fill(&mut data.szInfo, text);
+        Shell_NotifyIconW(NIM_MODIFY, &data) == 0
+    });
+}
+
+/// Copies as much of `from` as fits, always ending with a zero.
+fn fill(to: &mut [u16], from: &str) {
+    let room = to.len() - 1;
+    to.iter_mut().zip(from.encode_utf16().take(room)).for_each(|(to, from)| *to = from);
 }
 
 /// Ends [`run`] from any thread.
@@ -106,6 +142,8 @@ pub fn run(events: Box<dyn Events>, ready: impl FnOnce(Quitter)) -> io::Result<(
         // Needed on PCs with Modern Standby, which send no suspend broadcast otherwise.
         let power = RegisterSuspendResumeNotification(window, DEVICE_NOTIFY_WINDOW_HANDLE);
         add_icon(window);
+        WINDOW.store(window as isize, Ordering::SeqCst);
+        show_notes(window);
         ready(Quitter(window as isize));
         let mut message: MSG = std::mem::zeroed();
         while GetMessageW(&mut message, null_mut(), 0, 0) > 0 {
@@ -145,9 +183,7 @@ unsafe fn add_icon(window: HWND) {
         if data.hIcon.is_null() {
             data.hIcon = LoadIconW(null_mut(), IDI_APPLICATION);
         }
-        for (to, from) in data.szTip.iter_mut().zip(wide("ConjureRGB")) {
-            *to = from;
-        }
+        fill(&mut data.szTip, "ConjureRGB");
         if Shell_NotifyIconW(NIM_ADD, &data) != 0 {
             data.Anonymous.uVersion = NOTIFYICON_VERSION_4;
             Shell_NotifyIconW(NIM_SETVERSION, &data);
@@ -215,10 +251,14 @@ unsafe extern "system" fn window_proc(
                 // Version 4 packs the event in the low word and the position in wparam.
                 let (x, y) = (wparam as i16 as i32, (wparam >> 16) as i16 as i32);
                 match lparam as u32 & 0xffff {
-                    NIN_SELECT | KEY_SELECT => context.events.open(),
+                    NIN_SELECT | KEY_SELECT | NIN_BALLOONUSERCLICK => context.events.open(),
                     WM_CONTEXTMENU => show_menu(window, &context, x, y),
                     _ => {}
                 }
+                0
+            }
+            NOTE => {
+                show_notes(window);
                 0
             }
             QUIT => {
@@ -252,12 +292,14 @@ unsafe extern "system" fn window_proc(
                 0
             }
             WM_DESTROY => {
+                WINDOW.store(0, Ordering::SeqCst);
                 Shell_NotifyIconW(NIM_DELETE, &icon_data(window));
                 PostQuitMessage(0);
                 0
             }
             _ if message == context.taskbar_created => {
                 add_icon(window);
+                show_notes(window);
                 0
             }
             _ => DefWindowProcW(window, message, wparam, lparam),

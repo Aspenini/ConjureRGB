@@ -5,6 +5,7 @@
 
 #[cfg(any(test, feature = "scenes"))]
 mod demo;
+mod editor;
 mod finder;
 mod icons;
 mod link;

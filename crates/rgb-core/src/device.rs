@@ -216,9 +216,16 @@ pub struct DeviceInfo {
     pub exit_actions: Vec<ExitKind>,
     /// Never written faster than this, whatever the configured rate.
     pub max_fps: f32,
+    /// The gamma to start with: above 1 for LEDs that show dim channels too brightly.
+    #[serde(default = "plain_gamma")]
+    pub gamma: f64,
     /// Names a model-specific image. Always absent today; interfaces then draw the category icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
+}
+
+fn plain_gamma() -> f64 {
+    1.0
 }
 
 impl DeviceInfo {

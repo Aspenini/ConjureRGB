@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 6;
+pub const PROTOCOL: u32 = 8;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -71,6 +71,12 @@ pub enum Request {
         source: String,
         #[serde(default)]
         select: bool,
+    },
+    /// Replaces an effect that is not built in, as while it is being edited. What was chosen for
+    /// its parameters is forgotten, as the new text can have it as defaults.
+    EditEffect {
+        effect: String,
+        source: String,
     },
     DeleteEffect {
         effect: String,
@@ -191,6 +197,8 @@ pub struct Status {
     pub devices: Vec<DeviceStatus>,
     /// Other lighting software that may fight over the same devices.
     pub conflicts: Vec<String>,
+    /// ASUS's lighting service is on this PC, so [`Settings::close_aura`] means something.
+    pub aura: bool,
     pub scanning: bool,
     /// What the effect follows, while it follows anything besides time.
     #[serde(default, skip_serializing_if = "Option::is_none")]

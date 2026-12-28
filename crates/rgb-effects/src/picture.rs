@@ -1,6 +1,7 @@
 //! Finding the main colors of a picture, for effects to use.
 
 use rexf::{Color, InterpolationSpace as Space};
+use rgb_core::Rgb;
 
 /// As many colors as are taken from one picture. More make most effects look restless.
 const MOST: usize = 5;
@@ -71,6 +72,47 @@ pub fn main_colors(pixels: &[u8], least: usize, most: usize) -> Vec<Color> {
         }
     }
     colors.iter().map(|c| Color::from_rgb8(c.to_rgb8())).collect()
+}
+
+/// The color of each of `columns` parts of a picture, from left to right, for lights that show
+/// what is on a screen. `pixels` are red, green, blue and alpha, in rows of `width`.
+///
+/// A plain average of a scene is nearly always a pale brown. Here colorful and bright spots decide
+/// the hue, all of it the brightness, and some of the white is taken out as in [`main_colors`]. A
+/// white page stays white.
+pub fn across(pixels: &[u8], width: usize, columns: usize) -> Vec<Rgb> {
+    let mut parts = vec![([0.0; 3], 0.0, 0.0, 0.0); columns];
+    let light: [f64; 256] = std::array::from_fn(|v| (v as f64 / 255.0).powf(2.2));
+    for row in pixels.chunks_exact((width * 4).max(1)) {
+        for (x, pixel) in row.as_chunks::<4>().0.iter().enumerate() {
+            let rgb = [pixel[0], pixel[1], pixel[2]].map(|v| light[usize::from(v)]);
+            let high = rgb.iter().copied().fold(0.0, f64::max);
+            let low = rgb.iter().copied().fold(1.0, f64::min);
+            let weight = 0.01 + 0.15 * high + (high - low);
+            let (sum, weights, brightness, count) = &mut parts[x * columns / width];
+            sum.iter_mut().zip(rgb).for_each(|(s, v)| *s += v * weight);
+            *weights += weight;
+            *brightness += high;
+            *count += 1.0;
+        }
+    }
+    let color = |(sum, weights, brightness, count): ([f64; 3], f64, f64, f64)| {
+        if count == 0.0 {
+            return Rgb::BLACK;
+        }
+        let mean = sum.map(|v| v / weights);
+        let high = mean.iter().copied().fold(0.0, f64::max);
+        if high <= 0.0 {
+            return Rgb::BLACK;
+        }
+        let low = mean.iter().copied().fold(1.0, f64::min);
+        // The less of a color it is, the less white is taken out.
+        let white = low * (2.0 * (high - low) / high).min(1.0) * 0.8;
+        let bright = (high * brightness / count).sqrt();
+        let part = |v: f64| (v - white) / (high - white) * bright;
+        mean.map(|v| (part(v).powf(1.0 / 2.2) * 255.0).round() as u8).into()
+    };
+    parts.into_iter().map(color).collect()
 }
 
 fn groups(pixels: &[u8]) -> Vec<Group> {
@@ -193,6 +235,23 @@ mod tests {
             let c = main_colors(&picture(&[(color, 100)]), 1, 5)[0];
             assert!(c.r > 0.6 && c.g < c.r * 0.7 && c.b < c.r * 0.75, "{color:?} became {c}");
         }
+    }
+
+    #[test]
+    fn a_screen_is_read_from_left_to_right() {
+        // A dull scene with a spot of blue, a white page, and nothing.
+        let dull = [[90, 84, 80, 255]; 10];
+        let mut scene = dull;
+        scene[..3].fill([0, 40, 230, 255]);
+        let row =
+            |i: usize| [scene[i], dull[i], [255; 4], [255; 4], [0, 0, 0, 255], [0, 0, 0, 255]];
+        let pixels: Vec<u8> = (0..10).flat_map(row).flatten().collect();
+        let [left, page, black] = across(&pixels, 6, 3)[..] else { panic!("three parts") };
+        assert!(left.b > 120 && left.r < left.b / 2, "{left:?}");
+        assert!(page.r > 250 && page.g > 250 && page.b > 250, "{page:?}");
+        assert_eq!(black, Rgb::BLACK);
+        assert_eq!(across(&[], 0, 2), [Rgb::BLACK; 2]);
+        assert_eq!(across(&[255; 8], 2, 4).len(), 4, "more parts than pixels");
     }
 
     #[test]

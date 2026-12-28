@@ -1,8 +1,9 @@
 //! The window, driven as a user would, without a screen or an engine.
 
-use crate::demo::{fill, follow};
+use crate::demo::{edit, fill, follow};
+use crate::editor::{Kind, stops};
 use crate::link::News;
-use crate::state::{Page, State};
+use crate::state::{Colors, Page, State};
 use crate::views;
 use rgb_core::config::Playback;
 use rgb_core::ipc::{DeviceState, LightingChange, TestColor};
@@ -21,6 +22,10 @@ fn open(page: Page) -> Window {
     let mut window = Runtime::new(state, views::view, (1080.0, 2400.0), env);
     settle(&mut window);
     window
+}
+
+fn colors() -> Colors {
+    Colors::Parameter("colors".into())
 }
 
 /// Rebuilds the view, as the tests also change the state directly, and lets animations end.
@@ -83,24 +88,48 @@ fn picking_an_effect_and_pausing_change_the_lighting() {
 }
 
 #[test]
+fn music_can_use_the_album_cover() {
+    let mut window = open(Page::Lighting);
+    window.state.status.lighting.effect = "org.conjurergb.music".into();
+    follow(&mut window.state, Live::default());
+    let about = |window: &mut Window, source: &str| {
+        window.state.set_parameter("source", Some(rexf::Value::Text(source.into())));
+        settle(window);
+        assert!(is_shown(window, "parameter-colors"), "your colors stay yours to choose");
+        assert!(is_shown(window, "following"));
+        views::lighting::following(&window.state).unwrap()
+    };
+    assert!(!about(&mut window, "own").contains("cover"));
+    assert!(about(&mut window, "cover").contains("your colors are used"));
+    let cover = vec![rgb_core::Rgb::new(255, 0, 0); 3];
+    follow(&mut window.state, Live { cover, ..Default::default() });
+    assert!(about(&mut window, "cover").contains("from the album cover"));
+
+    window.state.status.lighting.effect = "org.conjurergb.screen".into();
+    settle(&mut window);
+    assert!(views::lighting::following(&window.state).unwrap().contains("main screen"));
+    assert!(is_shown(&window, "parameter-layout") && !is_shown(&window, "parameter-across"));
+}
+
+#[test]
 fn a_color_can_be_picked_added_and_removed() {
     let mut window = open(Page::Lighting);
     click(&mut window, "Color 2");
     assert!(is_shown(&window, "picker"));
     let state = &mut window.state;
     state.pick(rune_kit::Hsv::from_color(rune::Color::srgb(0x00ff00)));
-    assert_eq!(state.stops("colors")[1].color.to_string(), "#00ff00");
-    state.insert_stop("colors", 1);
-    assert_eq!(state.stops("colors").len(), 5);
-    state.remove_stop("colors", 2);
-    state.remove_stop("colors", 0);
-    assert_eq!(state.stops("colors")[0].color.to_string(), "#00ff00");
+    assert_eq!(state.stops(&colors())[1].color.to_string(), "#00ff00");
+    state.insert_stop(&colors(), 1);
+    assert_eq!(state.stops(&colors()).len(), 5);
+    state.remove_stop(&colors(), 2);
+    state.remove_stop(&colors(), 0);
+    assert_eq!(state.stops(&colors())[0].color.to_string(), "#00ff00");
     assert!(state.is_customized());
 
     let (_, exported) = state.export().unwrap();
     let exported = rexf::Document::from_json(&exported).unwrap();
     assert_eq!(exported.metadata.id, None, "a changed effect is a different effect");
-    assert_eq!(exported.parameters[0].default_value(), rexf::Value::Stops(state.stops("colors")));
+    assert_eq!(exported.parameters[0].default_value(), rexf::Value::Stops(state.stops(&colors())));
 
     state.reset_effect();
     assert!(!state.is_customized());
@@ -113,13 +142,12 @@ fn a_picture_gives_an_effect_its_colors() {
     assert!(is_shown(&window, "from-picture"));
     let colors = |hex: [&str; 2]| hex.map(|c| c.parse::<rexf::Color>().unwrap()).to_vec();
     let hear = |window: &mut Window, effect: &str, colors| {
-        let (effect, parameter) = (effect.into(), "colors".into());
-        let news = News::Picture { effect, parameter, colors };
+        let news = News::Picture { effect: effect.into(), target: self::colors(), colors };
         window.state.hear(news, &mut Tx::default());
         settle(window);
     };
     let shown = |w: &Window| -> Vec<String> {
-        w.state.stops("colors").iter().map(|s| s.color.to_string()).collect()
+        w.state.stops(&self::colors()).iter().map(|s| s.color.to_string()).collect()
     };
     hear(&mut window, "org.conjurergb.neon-shift", Ok(colors(["#ff0000", "#0000ff"])));
     assert_eq!(shown(&window), ["#ff0000", "#0000ff"]);
@@ -134,6 +162,100 @@ fn a_picture_gives_an_effect_its_colors() {
     assert!(!is_shown(&window, "from-picture"));
     window.state.use_picture(std::path::Path::new("any.png"), None);
     assert_eq!(window.state.status.lighting.effect, "org.conjurergb.image");
+}
+
+#[test]
+fn an_effect_is_built_from_layers() {
+    let mut window = open(Page::Lighting);
+    edit(&mut window.state);
+    settle(&mut window);
+    assert!(is_shown(&window, "layers") && !is_shown(&window, "effects"));
+    let layers = |w: &Window| w.state.current().unwrap().document.layers.clone();
+    let before = window.state.current().unwrap().document.clone();
+    let count = layers(&window).len();
+
+    click(&mut window, "add-Rings");
+    assert_eq!(layers(&window).len(), count + 1);
+    assert_eq!(Kind::of(&layers(&window)[count]), Kind::Rings);
+    click(&mut window, "Color 1");
+    window.state.pick(rune_kit::Hsv::from_color(rune::Color::srgb(0x00ff00)));
+    let document = window.state.current().unwrap().document.clone();
+    assert_eq!(stops(&document, count).unwrap()[0].color.to_string(), "#00ff00");
+    window.state.insert_stop(&Colors::Layer(count), 0);
+    settle(&mut window);
+    assert!(is_shown(&window, "Color 3"));
+
+    click(&mut window, "layer-down");
+    assert_eq!(Kind::of(&layers(&window)[count - 1]), Kind::Rings);
+    assert_eq!(window.state.editor.as_ref().unwrap().layer, count - 1, "it stays selected");
+    click(&mut window, "hide-layer");
+    assert_eq!(layers(&window)[count - 1].visible, rexf::Number::Constant(0.0));
+    click(&mut window, "layer-duplicate");
+    click(&mut window, "layer-remove");
+    assert_eq!(layers(&window).len(), count + 1);
+    while window.state.editor.as_ref().unwrap().can_undo() {
+        click(&mut window, "undo");
+    }
+    assert_eq!(window.state.current().unwrap().document, before);
+
+    window.state.editor.as_mut().unwrap().name = rune::TextEdit::new(" Night sky ");
+    click(&mut window, "done");
+    assert!(is_shown(&window, "effects") && window.state.editor.is_none());
+    assert_eq!(window.state.current().unwrap().document.metadata.name, "Night sky");
+}
+
+#[test]
+fn every_effect_can_be_opened_in_the_editor() {
+    let mut window = open(Page::Lighting);
+    let ids: Vec<String> = window.state.effects.iter().map(|e| e.id.clone()).collect();
+    for id in ids {
+        window.state.status.lighting.effect = id.clone();
+        edit(&mut window.state);
+        for layer in 0..window.state.current().unwrap().document.layers.len() {
+            window.state.select_layer(layer);
+            settle(&mut window);
+            assert!(is_shown(&window, "strength-row") || is_shown(&window, "e-opacity"), "{id}");
+        }
+        assert!(!window.state.editor.as_ref().unwrap().can_undo(), "{id} was only looked at");
+        window.state.stop_editing();
+    }
+}
+
+#[test]
+fn a_copy_is_edited_once_the_engine_has_it() {
+    let mut window = open(Page::Lighting);
+    let state = &mut window.state;
+    let playback = Playback { speed: 2.0, brightness: 0.4, reverse: true };
+    state.status.lighting.playback.insert("org.conjurergb.neon-shift".into(), playback);
+    let green: rexf::Color = "#00ff00".parse().unwrap();
+    state.set_stops(&colors(), vec![green.into(); 2]);
+    state.edit_effect();
+    assert!(state.editor.is_none());
+
+    // What the engine then says, in the order it says it.
+    let id = "user.fx-neon-shift-copy".to_string();
+    let tx = &mut Tx::default();
+    state.hear(News::Imported { effect: id.clone(), warnings: Vec::new() }, tx);
+    let mut entry = state.current().unwrap().clone();
+    (entry.id, entry.built_in) = (id.clone(), false);
+    let mut effects = state.effects.clone();
+    effects.push(entry);
+    state.hear(News::Effects(effects.clone()), tx);
+    let mut status = state.status.clone();
+    status.revision += 1;
+    status.lighting.effect = id.clone();
+    state.hear(News::Status { status: Box::new(status.clone()), seen: u64::MAX }, tx);
+    assert_eq!(state.editor.as_ref().map(|e| e.effect.as_str()), Some(id.as_str()));
+    assert_eq!(state.status.lighting.now(), playback, "it plays as the one it was made from");
+
+    // An older list does not take a change back, and another effect ends the editor.
+    state.edit("length", |d| d.duration = 33.0);
+    state.hear(News::Effects(effects), tx);
+    assert_eq!(state.current().unwrap().document.duration, 33.0);
+    status.revision += 1;
+    status.lighting.effect = "org.conjurergb.wave".into();
+    state.hear(News::Status { status: Box::new(status), seen: u64::MAX }, tx);
+    assert!(state.editor.is_none());
 }
 
 #[test]

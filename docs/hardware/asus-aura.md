@@ -97,6 +97,12 @@ is byte for byte in the third recording.
   and asks whether it is on. It uses the same color reports as any effect.
 - Fans that share a header through a splitter all show the same LEDs. A fan with fewer LEDs shows only the
   first part of what is sent.
+- The LEDs show the weaker channels of a mixed color too brightly, so orange looked pale and effects had
+  bursts of white. On the Fractal Torrent fans a gamma of 2.5 fixed that, found by eye with *Test colors*
+  on 2026-12-27, so the board starts with it. Other fans may need another value.
+- The engine can stop ASUS's `LightingService` if the user turns that on. The board is then set up again from
+  the start, as the service may have left its own colors. Tried only with stand-ins so far, not with the
+  real service.
 - Both onboard outputs always get the same color, as which part of the logo each one lights is not known.
 - The controller does not answer color reports, so the driver cannot tell whether they worked.
 - Reports are 3 ms apart, as in ASUS's software. There are at most 12.8 updates a second, which is the rate in

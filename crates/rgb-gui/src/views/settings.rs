@@ -28,6 +28,19 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
             .on_toggle(move |s: &mut State| s.update_settings(f))
             .build(k)
     };
+    const AURA: &str = "Close ASUS's lighting service";
+    let aura = (s.status.aura || v.close_aura).then(|| {
+        let switch = Switch::new(v.close_aura)
+            .key("aura")
+            .label(AURA)
+            .hide_label()
+            .disabled(s.asking_aura || !s.is_connected())
+            .on_toggle(|s: &mut State| s.toggle_close_aura())
+            .build(k);
+        let note = "Closes it whenever it runs while a device is on here, and tells you. Fan \
+                    control is not touched. Windows asks for permission when you change this.";
+        setting(k, AURA, Some(note), switch)
+    });
     let rate = Slider::new("fps", v.fps as f32)
         .range(*FPS.start() as f32..=*FPS.end() as f32)
         .step(5.0)
@@ -52,6 +65,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
                 v.start_at_login = !v.start_at_login;
             }),
         ))
+        .children(aura)
         .child(slider(k, "fps", "Update rate", format!("{} per second", v.fps), rate, false))
         .child(muted(k, "Devices that need a slower rate are never sent more than they can take."));
 

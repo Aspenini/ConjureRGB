@@ -3,6 +3,7 @@
 //! A control changes the local copy at once and sends the engine a request. Answers that were on
 //! their way before the request was carried out are ignored, so nothing jumps back.
 
+use crate::editor::{self, Editor};
 use crate::finder::{Finder, Next};
 use crate::link::{Link, Message, News};
 use crate::preview::{Preview, swatch};
@@ -26,11 +27,20 @@ pub enum Page {
     Settings,
 }
 
+/// A list of colors that can be changed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Colors {
+    /// Of this parameter of the current effect.
+    Parameter(String),
+    /// Of this layer of the effect in the editor.
+    Layer(usize),
+}
+
 /// The colour being edited.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ColorTarget {
-    /// One stop of a parameter; a single colour is a palette of one.
-    Parameter(String, usize),
+    /// One of several colors; a single one is a list of one.
+    Stop(Colors, usize),
     Lifecycle(Moment, Option<String>),
 }
 
@@ -54,6 +64,14 @@ pub struct Naming {
     pub text: TextEdit,
 }
 
+/// An effect that was just made and is to be edited.
+struct Starting {
+    /// Its id, once the engine has told it.
+    effect: Option<String>,
+    /// How the effect it is a copy of is played.
+    playback: Option<Playback>,
+}
+
 pub enum Engine {
     Connecting,
     Connected,
@@ -75,6 +93,8 @@ pub struct State {
     /// Key of the open menu.
     pub open: Option<String>,
     pub color: Option<ColorEdit>,
+    pub editor: Option<Editor>,
+    starting: Option<Starting>,
     /// Device waiting for the user to accept an experimental driver.
     pub confirm: Option<String>,
     pub deleting: Option<String>,
@@ -90,6 +110,8 @@ pub struct State {
     pub sound_apps: Vec<SoundApp>,
     /// A still picture of each effect, by id.
     pub swatches: BTreeMap<String, Pixels>,
+    /// Windows is asking for permission to close ASUS's lighting service.
+    pub asking_aura: bool,
     sent: u64,
 }
 
@@ -109,6 +131,7 @@ impl Default for State {
                 profiles: vec![config::FIRST_PROFILE.into()],
                 devices: Vec::new(),
                 conflicts: Vec::new(),
+                aura: false,
                 scanning: true,
                 live: None,
                 notice: None,
@@ -118,6 +141,8 @@ impl Default for State {
             selected: None,
             open: None,
             color: None,
+            editor: None,
+            starting: None,
             confirm: None,
             deleting: None,
             naming: None,
@@ -129,6 +154,7 @@ impl Default for State {
             link: None,
             sound_apps: Vec::new(),
             swatches: BTreeMap::new(),
+            asking_aura: false,
             sent: 0,
         }
     }
@@ -166,7 +192,7 @@ impl State {
                 let shown = |l: &Option<Live>| {
                     let l = l.as_ref()?;
                     let rounded = [l.gpu_temperature, l.cpu_power].map(|v| v.map(f32::round));
-                    Some((rounded, l.problem.clone()))
+                    Some((rounded, l.cover.is_empty(), l.problem.clone()))
                 };
                 let reading = shown(&self.status.live) != shown(&status.live);
                 // The engine ends the search when nobody answers for a while or the device goes
@@ -194,15 +220,26 @@ impl State {
                 if before.lighting.parameters != self.status.lighting.parameters {
                     self.draw_swatches();
                 }
+                // Another effect may have been chosen elsewhere.
+                self.editor.take_if(|e| e.effect != self.status.lighting.effect);
+                self.start_editing();
                 self.keep_selection();
                 self.show_device();
             }
             News::Effects(effects) => {
                 self.effects = effects;
+                // What is in the editor is newer.
+                self.editor.take_if(|e| {
+                    let entry = self.effects.iter_mut().find(|known| known.id == e.effect);
+                    entry.map(|entry| entry.document.clone_from(&e.document)).is_none()
+                });
                 self.draw_swatches();
                 self.load_preview();
             }
-            News::Imported { warnings } => {
+            News::Imported { effect, .. } if self.starting.is_some() => {
+                self.starting.iter_mut().for_each(|s| s.effect = Some(effect.clone()));
+            }
+            News::Imported { warnings, .. } => {
                 let text = match warnings.first() {
                     None => "Effect imported".to_string(),
                     Some(w) => format!("Effect imported. {w}"),
@@ -212,14 +249,27 @@ impl State {
             News::SoundApps(apps) => {
                 self.sound_apps = apps;
             }
-            News::Picture { effect, parameter, colors } => {
-                return self.take_picture(&effect, &parameter, colors, tx);
+            News::Picture { effect, target, colors } => {
+                return self.take_picture(&effect, &target, colors, tx);
             }
             News::Report(report) => {
                 tx.copy(report);
                 self.say("Report copied to the clipboard", false, tx);
             }
+            News::AuraAllowed { on, result } => {
+                self.asking_aura = false;
+                match result {
+                    Ok(()) if on => self.update_settings(|v| v.close_aura = true),
+                    Ok(()) => {}
+                    Err(e) if on => self.say(e, true, tx),
+                    Err(e) => {
+                        let text = format!("It is off, but the permission is still there. {e}");
+                        self.say(text, false, tx);
+                    }
+                }
+            }
             News::Problem(message) => {
+                self.starting = None;
                 let mut text = message;
                 if let Some(first) = text.get_mut(0..1) {
                     first.make_ascii_uppercase();
@@ -243,7 +293,8 @@ impl State {
     /// Runs with every frame. Returns whether the view has to be rebuilt.
     pub fn tick(&mut self, tx: &mut Tx) -> bool {
         self.preview.set_window_shown(tx.window_visible());
-        self.notice.take_if(|n| n.until <= Instant::now()).is_some()
+        let named = self.take_name();
+        self.notice.take_if(|n| n.until <= Instant::now()).is_some() || named
     }
 
     pub fn is_connected(&self) -> bool {
@@ -323,6 +374,15 @@ impl State {
         set.cloned().unwrap_or_else(|| parameter.default_value())
     }
 
+    /// What the current effect follows.
+    pub fn senses(&self) -> Vec<rgb_core::Sense> {
+        let values = self.status.lighting.parameters.get(&self.status.lighting.effect);
+        let none = rexf::Values::new();
+        self.current()
+            .map(|e| rgb_effects::senses(&e.document, values.unwrap_or(&none)))
+            .unwrap_or_default()
+    }
+
     /// Whether anything about the current effect has been changed.
     pub fn is_customized(&self) -> bool {
         let lighting = &self.status.lighting;
@@ -367,9 +427,16 @@ impl State {
     }
 
     /// The stops of a palette or colour parameter.
-    pub fn stops(&self, id: &str) -> Vec<rexf::Stop> {
+    pub fn stops(&self, of: &Colors) -> Vec<rexf::Stop> {
+        let id = match of {
+            Colors::Parameter(id) => id,
+            Colors::Layer(layer) => {
+                let editor = self.editor.as_ref();
+                return editor.and_then(|e| editor::stops(&e.document, *layer)).unwrap_or_default();
+            }
+        };
         let parameter =
-            self.current().and_then(|e| e.document.parameters.iter().find(|p| p.id == id));
+            self.current().and_then(|e| e.document.parameters.iter().find(|p| p.id == *id));
         match parameter.map(|p| self.value(p)) {
             Some(Value::Stops(stops)) => stops,
             Some(Value::Text(color)) => {
@@ -379,12 +446,21 @@ impl State {
         }
     }
 
-    pub fn set_stops(&mut self, id: &str, stops: Vec<rexf::Stop>) {
+    pub fn set_stops(&mut self, of: &Colors, stops: Vec<rexf::Stop>) {
+        let id = match of {
+            Colors::Parameter(id) => id,
+            Colors::Layer(layer) => {
+                let layer = *layer;
+                return self.edit(&format!("colors {layer}"), |d| {
+                    editor::set_stops(d, layer, stops);
+                });
+            }
+        };
         let single = self.current().is_some_and(|e| {
             e.document
                 .parameters
                 .iter()
-                .any(|p| p.id == id && matches!(p.kind, rexf::ParameterKind::Color { .. }))
+                .any(|p| p.id == *id && matches!(p.kind, rexf::ParameterKind::Color { .. }))
         });
         let value = match (single, stops.first()) {
             (true, Some(stop)) => Value::Text(stop.color.to_string()),
@@ -395,61 +471,73 @@ impl State {
 
     /// Adds a stop after `index`, or removes the one there. Pinned positions no longer fit
     /// either way, so the stops are spread evenly again.
-    pub fn insert_stop(&mut self, id: &str, index: usize) {
-        let mut stops = self.stops(id);
+    pub fn insert_stop(&mut self, of: &Colors, index: usize) {
+        let mut stops = self.stops(of);
         let Some(stop) = stops.get(index).copied() else { return };
         stops.insert(index + 1, stop);
         stops.iter_mut().for_each(|s| s.at = None);
-        self.set_stops(id, stops);
-        self.edit_color(ColorTarget::Parameter(id.into(), index + 1));
+        self.set_stops(of, stops);
+        self.edit_color(ColorTarget::Stop(of.clone(), index + 1));
     }
 
-    pub fn remove_stop(&mut self, id: &str, index: usize) {
-        let mut stops = self.stops(id);
+    pub fn remove_stop(&mut self, of: &Colors, index: usize) {
+        let mut stops = self.stops(of);
         if index < stops.len() {
             stops.remove(index);
             stops.iter_mut().for_each(|s| s.at = None);
             let next = index.min(stops.len().saturating_sub(1));
-            self.set_stops(id, stops);
-            self.edit_color(ColorTarget::Parameter(id.into(), next));
+            self.set_stops(of, stops);
+            self.edit_color(ColorTarget::Stop(of.clone(), next));
         }
     }
 
-    pub fn move_stop(&mut self, id: &str, from: usize, to: usize) {
-        let mut stops = self.stops(id);
+    pub fn move_stop(&mut self, of: &Colors, from: usize, to: usize) {
+        let mut stops = self.stops(of);
         if from < stops.len() && to < stops.len() {
             // Positions stay where they are; the colours trade places.
             let (a, b) = (stops[from].color, stops[to].color);
             (stops[from].color, stops[to].color) = (b, a);
-            self.set_stops(id, stops);
-            self.edit_color(ColorTarget::Parameter(id.into(), to));
+            self.set_stops(of, stops);
+            self.edit_color(ColorTarget::Stop(of.clone(), to));
         }
     }
 
-    /// The current effect's list of colors that a picture can fill, and how many it takes. The
-    /// first one, unless `wanted` names another.
-    fn palette_for_picture(&self, wanted: Option<&str>) -> Option<(String, (usize, usize))> {
-        self.current()?.document.parameters.iter().find_map(|p| match &p.kind {
-            rexf::ParameterKind::Palette { min_stops, max_stops, .. }
-                if max_stops.is_none_or(|m| m > 1) && wanted.is_none_or(|w| p.id == w) =>
-            {
-                Some((p.id.clone(), (min_stops.unwrap_or(1), max_stops.unwrap_or(usize::MAX))))
+    /// The colors that a picture can fill, and how many there can be: those of the selected layer,
+    /// or the first list of the current effect, unless `wanted` names others.
+    fn colors_for_picture(&self, wanted: Option<&Colors>) -> Option<(Colors, (usize, usize))> {
+        let several =
+            |colors: Colors, range: (usize, usize)| (range.1 > 1).then_some((colors, range));
+        if let Some(editor) = &self.editor {
+            let layer = match wanted {
+                Some(Colors::Layer(layer)) => *layer,
+                _ => editor.layer,
+            };
+            return several(Colors::Layer(layer), editor::stops_range(&editor.document, layer));
+        }
+        let document = &self.current()?.document;
+        document.parameters.iter().find_map(|p| {
+            let own = Colors::Parameter(p.id.clone());
+            if rgb_effects::is_live(document, &p.id) || wanted.is_some_and(|w| *w != own) {
+                return None;
             }
-            _ => None,
+            match &p.kind {
+                rexf::ParameterKind::Palette { min_stops, max_stops, .. } => {
+                    several(own, (min_stops.unwrap_or(1), max_stops.unwrap_or(usize::MAX)))
+                }
+                _ => None,
+            }
         })
     }
 
-    /// Takes the colors for a parameter of the current effect from a picture. Without one, for the
-    /// first that lists colors; an effect that has none gives way to Image.
-    pub fn use_picture(&mut self, path: &std::path::Path, parameter: Option<&str>) {
-        if self.palette_for_picture(parameter).is_none() && self.effect(IMAGE).is_some() {
+    /// Takes colors from a picture. Without a list to put them in, for the first there is; an
+    /// effect that has none gives way to Image.
+    pub fn use_picture(&mut self, path: &std::path::Path, wanted: Option<&Colors>) {
+        let none = self.editor.is_none() && self.colors_for_picture(wanted).is_none();
+        if none && self.effect(IMAGE).is_some() {
             self.change(LightingChange { effect: Some(IMAGE.into()), ..Default::default() });
         }
-        if let (Some((parameter, count)), Some(link)) =
-            (self.palette_for_picture(parameter), &self.link)
-        {
-            let effect = self.status.lighting.effect.clone();
-            link.read_picture(path.into(), effect, parameter, count);
+        if let (Some((target, count)), Some(link)) = (self.colors_for_picture(wanted), &self.link) {
+            link.read_picture(path.into(), self.status.lighting.effect.clone(), target, count);
         }
     }
 
@@ -457,11 +545,12 @@ impl State {
     fn take_picture(
         &mut self,
         effect: &str,
-        parameter: &str,
+        target: &Colors,
         colors: Result<Vec<rexf::Color>, String>,
         tx: &mut Tx,
     ) -> bool {
-        if self.status.lighting.effect != effect {
+        let editing = matches!(target, Colors::Layer(_));
+        if self.status.lighting.effect != effect || self.editor.is_some() != editing {
             return false;
         }
         match colors {
@@ -470,7 +559,7 @@ impl State {
             }
             Ok(colors) => {
                 self.color = None;
-                self.set_stops(parameter, colors.into_iter().map(rexf::Stop::from).collect());
+                self.set_stops(target, colors.into_iter().map(rexf::Stop::from).collect());
             }
             Err(e) => self.say(format!("This picture was not read: {e}"), true, tx),
         }
@@ -481,8 +570,8 @@ impl State {
 
     fn target_color(&self, target: &ColorTarget) -> Option<Rgb> {
         match target {
-            ColorTarget::Parameter(id, index) => {
-                self.stops(id).get(*index).map(|s| s.color.to_rgb8().into())
+            ColorTarget::Stop(of, index) => {
+                self.stops(of).get(*index).map(|s| s.color.to_rgb8().into())
             }
             ColorTarget::Lifecycle(moment, device) => {
                 match self.action(*moment, device.as_deref()) {
@@ -515,11 +604,11 @@ impl State {
         let target = edit.target.clone();
         let Ok(color) = hsv.to_color().hex().parse::<Rgb>() else { return };
         match target {
-            ColorTarget::Parameter(id, index) => {
-                let mut stops = self.stops(&id);
+            ColorTarget::Stop(of, index) => {
+                let mut stops = self.stops(&of);
                 if let Some(stop) = stops.get_mut(index) {
                     stop.color = rexf::Color::from_rgb8([color.r, color.g, color.b]);
-                    self.set_stops(&id, stops);
+                    self.set_stops(&of, stops);
                 }
             }
             ColorTarget::Lifecycle(moment, device) => {
@@ -552,6 +641,12 @@ impl State {
 
     /// The current effect with the values picked for it as its new defaults.
     pub fn export(&self) -> Option<(String, String)> {
+        let document = self.as_it_is()?;
+        Some((document.metadata.name.clone(), document.to_json()))
+    }
+
+    /// The current effect with what was chosen for its parameters as their defaults.
+    fn as_it_is(&self) -> Option<rexf::Document> {
         let effect = self.current()?;
         let mut document = effect.document.clone();
         let values: Vec<Value> = document.parameters.iter().map(|p| self.value(p)).collect();
@@ -572,7 +667,105 @@ impl State {
             // It is no longer the effect that id names.
             document.metadata.id = None;
         }
-        Some((document.metadata.name.clone(), document.to_json()))
+        Some(document)
+    }
+
+    // The editor
+
+    /// Makes an effect to start from, and edits it.
+    pub fn new_effect(&mut self) {
+        self.create(editor::blank("My effect"), None);
+    }
+
+    /// Edits the current effect, or a copy if it is built in.
+    pub fn edit_effect(&mut self) {
+        let Some(mut document) = self.as_it_is() else { return };
+        let effect = self.status.lighting.effect.clone();
+        if self.current().is_some_and(|e| !e.built_in) {
+            self.color = None;
+            self.editor = Some(Editor::new(&effect, document));
+            return;
+        }
+        document.metadata.name += " copy";
+        document.metadata.id = None;
+        let playback = self.status.lighting.playback.get(&effect).cloned();
+        self.create(document, playback);
+    }
+
+    fn create(&mut self, mut document: rexf::Document, playback: Option<Playback>) {
+        let names = self.effects.iter().map(|e| e.document.metadata.name.as_str());
+        document.metadata.name = editor::free_name(&document.metadata.name, names);
+        self.color = None;
+        self.editor = None;
+        self.starting = Some(Starting { effect: None, playback });
+        self.send(Request::ImportEffect { source: document.to_json(), select: true });
+    }
+
+    /// Opens the editor once the engine plays the effect that was made for it.
+    fn start_editing(&mut self) {
+        let playing = |s: &mut Starting| s.effect.as_ref() == Some(&self.status.lighting.effect);
+        let Some(starting) = self.starting.take_if(playing) else { return };
+        if let Some(Playback { speed, brightness, reverse }) = starting.playback {
+            self.change(LightingChange {
+                speed: Some(speed),
+                brightness: Some(brightness),
+                reverse: Some(reverse),
+                ..Default::default()
+            });
+        }
+        self.edit_effect();
+    }
+
+    /// Changes the effect in the editor, and with it the preview and the lights.
+    pub fn edit(&mut self, control: &str, f: impl FnOnce(&mut rexf::Document)) {
+        if self.editor.as_mut().is_some_and(|e| e.change(control, f)) {
+            self.show_edited();
+        }
+    }
+
+    pub fn undo(&mut self) {
+        if self.editor.as_mut().is_some_and(Editor::undo) {
+            self.color = None;
+            self.show_edited();
+        }
+    }
+
+    pub fn select_layer(&mut self, layer: usize) {
+        self.color = None;
+        if let Some(editor) = &mut self.editor {
+            editor.layer = layer;
+        }
+    }
+
+    pub fn stop_editing(&mut self) {
+        self.take_name();
+        self.color = None;
+        self.editor = None;
+    }
+
+    /// Takes over the name that is being typed. Returns whether it is a new one.
+    fn take_name(&mut self) -> bool {
+        let Some(editor) = &self.editor else { return false };
+        let name = editor.name.text.trim().to_string();
+        let new = !name.is_empty() && name != editor.document.metadata.name;
+        if new {
+            self.edit("name", |d| d.metadata.name = name);
+        }
+        new
+    }
+
+    fn show_edited(&mut self) {
+        let Some(editor) = &self.editor else { return };
+        let (effect, document) = (editor.effect.clone(), editor.document.clone());
+        // The document has these as its defaults.
+        self.status.lighting.parameters.remove(&effect);
+        self.swatches.insert(effect.clone(), swatch(&document, &rexf::Values::new()));
+        let source = document.to_json();
+        if let Some(entry) = self.effects.iter_mut().find(|e| e.id == effect) {
+            entry.document = document;
+        }
+        self.load_preview();
+        self.send(Request::EditEffect { effect, source });
     }
 
     pub fn delete_effect(&mut self, id: &str) {
@@ -777,6 +970,18 @@ impl State {
     pub fn update_settings(&mut self, f: impl FnOnce(&mut Settings)) {
         f(&mut self.status.settings);
         self.send(Request::SetSettings { settings: self.status.settings.clone() });
+    }
+
+    /// Turning it on waits for the user's answer to Windows; turning it off does not.
+    pub fn toggle_close_aura(&mut self) {
+        let on = !self.status.settings.close_aura;
+        if !on {
+            self.update_settings(|v| v.close_aura = false);
+        }
+        if let Some(link) = &self.link {
+            self.asking_aura = true;
+            link.allow_aura(on);
+        }
     }
 
     pub fn quit_engine(&mut self) {

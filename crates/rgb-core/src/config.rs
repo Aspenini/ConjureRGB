@@ -1,7 +1,7 @@
 //! The application's own settings. Portable effects are REXF files and are never stored here;
 //! only which one is selected and the values picked for its parameters.
 
-use crate::{ExitAction, LogLevel, Zone};
+use crate::{DeviceInfo, ExitAction, LogLevel, Zone};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -72,6 +72,9 @@ pub struct Settings {
     /// Keep the engine running when the window closes.
     pub background: bool,
     pub start_at_login: bool,
+    /// Close ASUS's lighting service whenever it runs. The one exception to leaving other
+    /// programs alone, and only at the user's wish.
+    pub close_aura: bool,
     pub lifecycle: Lifecycle,
     pub log_level: LogLevel,
     pub appearance: Appearance,
@@ -124,6 +127,13 @@ pub struct DevicePrefs {
     pub shutdown: Option<ExitAction>,
     pub sleep: Option<ExitAction>,
     pub wake: Option<WakeAction>,
+}
+
+impl DevicePrefs {
+    /// What a device starts with before anything about it is changed.
+    pub fn first(info: &DeviceInfo) -> Self {
+        DevicePrefs { gamma: info.gamma, ..Default::default() }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -208,6 +218,7 @@ impl Default for Settings {
             fps: 30,
             background: true,
             start_at_login: false,
+            close_aura: false,
             lifecycle: Lifecycle::default(),
             log_level: LogLevel::Normal,
             appearance: Appearance::System,

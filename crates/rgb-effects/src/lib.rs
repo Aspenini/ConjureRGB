@@ -13,6 +13,6 @@ mod render;
 pub use clock::Clock;
 pub use library::{Effect, Library};
 pub use live::{is_live, senses};
-pub use picture::main_colors;
+pub use picture::{across, main_colors};
 pub use player::Player;
 pub use render::{Correction, Layout};

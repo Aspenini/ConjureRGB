@@ -95,6 +95,8 @@ pub struct Entry {
     pub zones: fn() -> Vec<Zone>,
     pub exit_actions: &'static [ExitKind],
     pub max_fps: f32,
+    /// What the owner of a real one found to show mixed colors right; 1 changes nothing.
+    pub gamma: f64,
 }
 
 impl Entry {
@@ -138,6 +140,7 @@ const fn gaming_trio(name: &'static str, device: u16, subdevice: u16, status: St
         zones: gaming_trio_zones,
         exit_actions: &[ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor],
         max_fps: 30.0,
+        gamma: 1.0,
     }
 }
 
@@ -184,6 +187,7 @@ pub static REGISTRY: &[Entry] = &[
             ExitKind::StaticColor,
         ],
         max_fps: 30.0,
+        gamma: 1.0,
     },
     gaming_trio("GeForce RTX 5090 Gaming Trio OC", 0x2b85, 0x5303, Status::Verified),
     gaming_trio("GeForce RTX 5080 Gaming Trio OC", 0x2c02, 0x5315, CARD_UNTESTED),
@@ -217,6 +221,8 @@ pub static REGISTRY: &[Entry] = &[
         ],
         // As often as ASUS's software sends a picture. The fourth recording has 12.8 a second.
         max_fps: 12.8,
+        // Orange looked pale on the fans without it.
+        gamma: 2.5,
     },
     Entry {
         name: "Aura LED Controller",
@@ -232,6 +238,7 @@ pub static REGISTRY: &[Entry] = &[
         zones: Vec::new,
         exit_actions: &[],
         max_fps: 0.0,
+        gamma: 1.0,
     },
     Entry {
         name: "Sonix-based keyboard",
@@ -247,6 +254,7 @@ pub static REGISTRY: &[Entry] = &[
         zones: Vec::new,
         exit_actions: &[],
         max_fps: 0.0,
+        gamma: 1.0,
     },
 ];
 

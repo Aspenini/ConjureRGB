@@ -1,6 +1,7 @@
 //! The window. Each page builds its own content; what they share is here.
 
 pub mod devices;
+pub mod editor;
 pub mod lifecycle;
 pub mod lighting;
 pub mod settings;
