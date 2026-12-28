@@ -13,6 +13,18 @@ const BUILT_IN: &[&str] = &[
     include_str!("../../../assets/effects/wave.rexf"),
     include_str!("../../../assets/effects/sequence.rexf"),
     include_str!("../../../assets/effects/ember.rexf"),
+    include_str!("../../../assets/effects/aurora.rexf"),
+    include_str!("../../../assets/effects/ocean.rexf"),
+    include_str!("../../../assets/effects/sunset.rexf"),
+    include_str!("../../../assets/effects/starlight.rexf"),
+    include_str!("../../../assets/effects/fire.rexf"),
+    include_str!("../../../assets/effects/rain.rexf"),
+    include_str!("../../../assets/effects/storm.rexf"),
+    include_str!("../../../assets/effects/comet.rexf"),
+    include_str!("../../../assets/effects/scanner.rexf"),
+    include_str!("../../../assets/effects/ripple.rexf"),
+    include_str!("../../../assets/effects/plasma.rexf"),
+    include_str!("../../../assets/effects/heartbeat.rexf"),
     include_str!("../../../assets/effects/music.rexf"),
     include_str!("../../../assets/effects/gpu-temperature.rexf"),
     include_str!("../../../assets/effects/cpu-power.rexf"),
@@ -162,6 +174,23 @@ mod tests {
         for source in BUILT_IN {
             let (document, issues) = Document::check(source).unwrap();
             assert!(issues.is_empty(), "{}: {issues:?}", document.metadata.name);
+        }
+    }
+
+    #[test]
+    fn built_in_effects_repeat_without_a_jump() {
+        for source in BUILT_IN {
+            let document = Document::from_json(source).unwrap();
+            let mut sampler = rexf::Sampler::new(&document, &rexf::Values::default()).unwrap();
+            for i in 0..=40 {
+                let (x, y) = (f64::from(i) / 40.0, f64::from(i * 7 % 41) / 40.0);
+                sampler.set_time(0.0);
+                let first = sampler.rgb8(x, y);
+                sampler.set_time(document.duration * (1.0 - 1e-6));
+                let last = sampler.rgb8(x, y);
+                let jump = (0..3).map(|c| first[c].abs_diff(last[c])).max().unwrap();
+                assert!(jump <= 2, "{}: {first:?} after {last:?}", document.metadata.name);
+            }
         }
     }
 
