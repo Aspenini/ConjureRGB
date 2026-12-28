@@ -19,6 +19,9 @@ pub trait Events {
     fn open(&self);
     fn set_paused(&self, paused: bool);
     fn is_paused(&self) -> bool;
+    /// The names of all profiles, and that of the one in use.
+    fn profiles(&self) -> (Vec<String>, String);
+    fn use_profile(&self, name: &str);
     /// The PC is about to sleep. Windows waits about two seconds.
     fn suspend(&self);
     fn resume(&self);
@@ -38,6 +41,8 @@ const DBT_DEVNODES_CHANGED: usize = 0x0007;
 const MENU_OPEN: usize = 1;
 const MENU_PAUSE: usize = 2;
 const MENU_QUIT: usize = 3;
+/// The first profile; the others follow.
+const MENU_PROFILES: usize = 100;
 /// Resource id of the program's icon.
 const ICON: usize = 1;
 
@@ -157,6 +162,22 @@ unsafe fn show_menu(window: HWND, context: &Context, x: i32, y: i32) {
         let add = |id: usize, text: &str| AppendMenuW(menu, MF_STRING, id, wide(text).as_ptr());
         add(MENU_OPEN, "Open ConjureRGB");
         add(MENU_PAUSE, if paused { "Resume lighting" } else { "Pause lighting" });
+        let (profiles, current) = context.events.profiles();
+        if profiles.len() > 1 {
+            // Destroyed with the menu it is part of.
+            let choices = CreatePopupMenu();
+            for (i, name) in profiles.iter().enumerate() {
+                // A single ampersand would underline the letter after it.
+                let text = wide(&name.replace('&', "&&"));
+                AppendMenuW(choices, MF_STRING, MENU_PROFILES + i, text.as_ptr());
+            }
+            if let Some(at) = profiles.iter().position(|p| *p == current) {
+                let (first, last) = (MENU_PROFILES as u32, MENU_PROFILES + profiles.len() - 1);
+                let at = first + at as u32;
+                CheckMenuRadioItem(choices, first, last as u32, at, MF_BYCOMMAND);
+            }
+            AppendMenuW(menu, MF_POPUP, choices as usize, wide("Profile").as_ptr());
+        }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         add(MENU_QUIT, "Quit");
         SetMenuDefaultItem(menu, MENU_OPEN as u32, 0);
@@ -171,7 +192,10 @@ unsafe fn show_menu(window: HWND, context: &Context, x: i32, y: i32) {
             MENU_QUIT => {
                 DestroyWindow(window);
             }
-            _ => {}
+            picked => {
+                let name = picked.checked_sub(MENU_PROFILES).and_then(|i| profiles.get(i));
+                name.into_iter().for_each(|n| context.events.use_profile(n));
+            }
         }
     }
 }

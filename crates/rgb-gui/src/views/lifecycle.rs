@@ -7,6 +7,8 @@ use rgb_core::{ExitAction, ExitKind, Rgb};
 use rune::{Color, El, Tx, col, row};
 use rune_kit::{Kit, Select, SelectAppearance};
 
+/// Width of the menus in rows of settings.
+pub const MENU: f32 = 212.0;
 const GENERAL: &str = "Same as Settings";
 
 /// Rows for each moment. `kinds` are the actions on offer: only what the hardware can do.
@@ -39,6 +41,7 @@ pub fn choose(
     title: &str,
     options: &[&str],
     current: &str,
+    width: f32,
     opened: fn(&mut State),
     pick: impl Fn(&mut State, &str) + Clone + 'static,
 ) -> El {
@@ -47,7 +50,7 @@ pub fn choose(
         .label(title)
         .current(Some(current))
         .appearance(SelectAppearance::Field)
-        .width(212.0)
+        .width(width)
         .open(s.open.as_ref() == Some(&key))
         .on_toggle(move |s: &mut State| {
             s.open = if s.open.as_ref() == Some(&toggle) { None } else { Some(toggle.clone()) };
@@ -85,6 +88,7 @@ fn action(
         title,
         &options,
         shown,
+        MENU,
         |_| {},
         move |s, v| {
             let kind = kinds.iter().find(|k| k.label() == v);
@@ -140,6 +144,7 @@ fn wake(s: &State, k: &Kit, layer: &mut Vec<El>, device: Option<&str>) -> El {
         title,
         &options,
         current.map_or(GENERAL, label),
+        MENU,
         |_| {},
         move |s, v| {
             let picked = [WakeAction::Resume, WakeAction::LeaveAlone];

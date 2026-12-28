@@ -2,7 +2,7 @@
 
 use crate::state::{ColorTarget, Engine, Page, State};
 use rgb_core::config::{Appearance, DevicePrefs, ZonePrefs};
-use rgb_core::ipc::{DeviceState, DeviceStatus, EffectEntry};
+use rgb_core::ipc::{ColorTest, DeviceState, DeviceStatus, EffectEntry, TestColor};
 use rgb_core::{Backend, Listen, Live, SoundApp};
 use rgb_devices::mock::MockBackend;
 use rgb_effects::Library;
@@ -61,6 +61,16 @@ pub const SCENES: &[Scene] = &[
         s.status.devices.iter_mut().for_each(|d| d.state = DeviceState::Active);
         s.find_leds("mock:motherboard", "argb-1", 120);
     }),
+    ("colors", |s| {
+        fill(s, Page::Devices);
+        s.select("mock:gpu");
+        s.test_colors("mock:gpu", Some(ColorTest::Only(TestColor::Amber)));
+    }),
+    ("profiles", |s| {
+        fill(s, Page::Settings);
+        s.status.profiles = ["Default", "Gaming", "Night"].map(String::from).into();
+        s.ask_name(false);
+    }),
     ("unsupported", |s| {
         fill(s, Page::Devices);
         s.select("mock:keyboard");
@@ -113,6 +123,7 @@ pub fn fill(s: &mut State, page: Page) {
                 },
                 writes: if on { 1284 } else { 0 },
                 only: None,
+                testing: None,
                 info: d.info,
             }
         })

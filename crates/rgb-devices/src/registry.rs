@@ -215,7 +215,8 @@ pub static REGISTRY: &[Entry] = &[
             ExitKind::KeepLast,
             ExitKind::StaticColor,
         ],
-        max_fps: 15.0,
+        // As often as ASUS's software sends a picture. The fourth recording has 12.8 a second.
+        max_fps: 12.8,
     },
     Entry {
         name: "Aura LED Controller",

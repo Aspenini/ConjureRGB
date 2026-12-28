@@ -99,8 +99,8 @@ is byte for byte in the third recording.
   first part of what is sent.
 - Both onboard outputs always get the same color, as which part of the logo each one lights is not known.
 - The controller does not answer color reports, so the driver cannot tell whether they worked.
-- Reports are 3 ms apart, as in ASUS's software. With all headers in use, that allows about 12 updates a
-  second.
+- Reports are 3 ms apart, as in ASUS's software. There are at most 12.8 updates a second, which is the rate in
+  the fourth recording. Earlier versions sent up to 15 when not all headers were in use.
 - If the engine quits while the driver is still starting, the chosen ending reaches only the logo.
 - *Release* is not offered, as no command for it is known. Instead there is a *still rainbow*: one moment of
   the rainbow that ASUS's software moves along the LEDs by default, with the colors repeating every 22 LEDs

@@ -5,7 +5,7 @@ use crate::link::News;
 use crate::state::{Page, State};
 use crate::views;
 use rgb_core::config::Playback;
-use rgb_core::ipc::{DeviceState, LightingChange};
+use rgb_core::ipc::{DeviceState, LightingChange, TestColor};
 use rgb_core::{Listen, Live, SoundApp, Support};
 use rune::{Env, Runtime, Tx};
 
@@ -318,4 +318,58 @@ fn speed_brightness_and_direction_belong_to_one_effect() {
     assert_eq!(window.state.status.lighting.now(), own);
     click(&mut window, "reset");
     assert_eq!(window.state.status.lighting.now(), Playback::default());
+}
+
+#[test]
+fn the_color_test_is_shown_and_ends_when_left() {
+    type Leave = fn(&mut Window);
+    let ways: [(&str, Leave); 5] = [
+        ("done", |w| click(w, "test-done")),
+        ("another page", |w| click(w, "Settings")),
+        ("another device", |w| w.state.select(MOUSE)),
+        ("off", |w| w.state.toggle_device(BOARD)),
+        ("closing", |w| w.state.close()),
+    ];
+    for (way, leave) in ways {
+        let mut window = open_board();
+        let testing = |w: &Window| w.state.device(BOARD).unwrap().testing;
+        click(&mut window, "find-argb-1");
+        click(&mut window, "test-colors");
+        assert_eq!(testing(&window), Some(TestColor::Red));
+        assert!(is_shown(&window, "color-test") && !is_shown(&window, "finder"));
+        window.state.update_prefs(BOARD, |p| p.gamma = 2.2);
+        assert_eq!(testing(&window), Some(TestColor::Red), "it can be tuned meanwhile");
+        leave(&mut window);
+        assert_eq!(testing(&window), None, "{way}");
+    }
+}
+
+#[test]
+fn profiles_are_offered_once_there_are_several() {
+    let mut window = open(Page::Settings);
+    assert!(!is_shown(&window, "profile-trigger"));
+    click(&mut window, "new-profile");
+    assert!(is_shown(&window, "profile-name"));
+    click(&mut window, "save-profile");
+    assert!(window.state.naming.is_some(), "a name is needed");
+    window.state.naming.as_mut().unwrap().text = rune::TextEdit::new(" Night ");
+    settle(&mut window);
+    click(&mut window, "save-profile");
+    assert!(window.state.naming.is_none());
+
+    // The engine answers with the new list.
+    let mut status = window.state.status.clone();
+    status.profiles = vec!["Default".into(), "Night".into()];
+    status.profile = "Night".into();
+    status.revision += 1;
+    let news = News::Status { status: Box::new(status), seen: u64::MAX };
+    assert!(window.state.hear(news, &mut Tx::default()));
+    settle(&mut window);
+    assert!(is_shown(&window, "profile-trigger"));
+    assert!(is_shown(&window, "use-profile-Default") && !is_shown(&window, "use-profile-Night"));
+    click(&mut window, "delete-profile-Default");
+    assert_eq!(window.state.deleting_profile.as_deref(), Some("Default"));
+    window.state.delete_profile();
+    settle(&mut window);
+    choose(&mut window, "profile", 0, 2);
 }

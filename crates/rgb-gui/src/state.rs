@@ -44,6 +44,13 @@ pub struct ColorEdit {
     pub hex: TextEdit,
 }
 
+/// A profile's name being typed.
+pub struct Naming {
+    /// Whether it is for the profile in use, not a new one.
+    pub rename: bool,
+    pub text: TextEdit,
+}
+
 pub enum Engine {
     Connecting,
     Connected,
@@ -68,6 +75,8 @@ pub struct State {
     /// Device waiting for the user to accept an experimental driver.
     pub confirm: Option<String>,
     pub deleting: Option<String>,
+    pub naming: Option<Naming>,
+    pub deleting_profile: Option<String>,
     /// The search for the number of LEDs on a header.
     pub finder: Option<Finder>,
     pub notice: Option<Notice>,
@@ -93,6 +102,8 @@ impl Default for State {
                 lighting: Default::default(),
                 time: 0.0,
                 settings: Settings::default(),
+                profile: config::FIRST_PROFILE.into(),
+                profiles: vec![config::FIRST_PROFILE.into()],
                 devices: Vec::new(),
                 conflicts: Vec::new(),
                 scanning: true,
@@ -106,6 +117,8 @@ impl Default for State {
             color: None,
             confirm: None,
             deleting: None,
+            naming: None,
+            deleting_profile: None,
             finder: None,
             notice: None,
             dropping: false,
@@ -175,6 +188,9 @@ impl State {
                 if before.lighting != self.status.lighting || !connected {
                     self.load_preview();
                 }
+                if before.lighting.parameters != self.status.lighting.parameters {
+                    self.draw_swatches();
+                }
                 self.keep_selection();
                 self.show_device();
             }
@@ -237,6 +253,8 @@ impl State {
 
     pub fn go(&mut self, page: Page) {
         self.stop_finding();
+        self.stop_testing();
+        self.naming = None;
         self.page = page;
         self.open = None;
         self.color = None;
@@ -534,6 +552,9 @@ impl State {
         if self.finder.as_ref().is_some_and(|f| f.device != id) {
             self.stop_finding();
         }
+        if self.selected.as_deref() != Some(id) {
+            self.stop_testing();
+        }
         self.selected = Some(id.into());
         self.open = None;
         self.color = None;
@@ -573,7 +594,7 @@ impl State {
             device.prefs.enabled = enabled;
             device.state = if enabled { DeviceState::Starting } else { DeviceState::Off };
             let accept_experimental = device.prefs.accepted_experimental;
-            device.only = None;
+            (device.only, device.testing) = (None, None);
             self.finder.take_if(|f| f.device == id);
             let device = id.into();
             self.send(Request::SetDeviceEnabled { device, enabled, accept_experimental });
@@ -593,6 +614,24 @@ impl State {
 
     pub fn identify(&mut self, id: &str) {
         self.send(Request::Identify { device: id.into() });
+    }
+
+    /// Shows plain colors on a device in place of the effect; `None` ends that.
+    pub fn test_colors(&mut self, id: &str, test: Option<ColorTest>) {
+        self.finder.take_if(|f| f.device == id);
+        let Some(device) = self.device_mut(id) else { return };
+        device.only = None;
+        device.testing = test.map(|t| match t {
+            ColorTest::All => TestColor::ALL[0],
+            ColorTest::Only(color) => color,
+        });
+        self.send(Request::TestColors { device: id.into(), test });
+    }
+
+    fn stop_testing(&mut self) {
+        let tested = self.status.devices.iter().filter(|d| d.testing.is_some());
+        let tested: Vec<String> = tested.map(|d| d.info.id.clone()).collect();
+        tested.iter().for_each(|id| self.test_colors(id, None));
     }
 
     /// Starts looking for the last LED on a header that takes up to `most`.
@@ -630,6 +669,7 @@ impl State {
     fn show_led(&mut self, device: String, led: Option<OneLed>) {
         if let Some(d) = self.device_mut(&device) {
             d.only.clone_from(&led);
+            d.testing = None;
         }
         self.send(Request::ShowLed { device, led });
     }
@@ -641,6 +681,38 @@ impl State {
     pub fn rescan(&mut self) {
         self.status.scanning = true;
         self.send(Request::Rescan);
+    }
+
+    // Profiles
+
+    pub fn use_profile(&mut self, name: &str) {
+        self.stop_finding();
+        self.stop_testing();
+        self.color = None;
+        self.naming = None;
+        self.send(Request::UseProfile { name: name.into() });
+    }
+
+    /// Asks for a name: another one for the profile in use, or one for a new profile.
+    pub fn ask_name(&mut self, rename: bool) {
+        let text = if rename { self.status.profile.as_str() } else { "" };
+        self.naming = Some(Naming { rename, text: TextEdit::new(text) });
+    }
+
+    pub fn save_name(&mut self) {
+        // An empty name is not taken; the field stays open.
+        let Some(naming) = self.naming.take_if(|n| !n.text.text.trim().is_empty()) else { return };
+        let name = naming.text.text.trim().to_string();
+        self.send(match naming.rename {
+            true => Request::RenameProfile { name },
+            false => Request::AddProfile { name },
+        });
+    }
+
+    pub fn delete_profile(&mut self) {
+        if let Some(name) = self.deleting_profile.take() {
+            self.send(Request::DeleteProfile { name });
+        }
     }
 
     // Settings
@@ -703,6 +775,7 @@ impl State {
     /// run without a window.
     pub fn close(&mut self) {
         self.stop_finding();
+        self.stop_testing();
         let quit = self.is_connected() && !self.status.settings.background;
         if let Some(link) = self.link.take() {
             link.finish(quit.then_some(Request::Quit));

@@ -18,12 +18,9 @@ impl Layout {
         let mut lengths = Vec::with_capacity(zones.len());
         for zone in zones {
             let zone_prefs = prefs.zones.get(&zone.id).cloned().unwrap_or_default();
-            let resized = match (zone.resizable_to, zone_prefs.leds) {
-                (Some(max), Some(count)) => {
-                    Some(spread(count.min(max), zone.leds.first().map_or(0.5, |p| p[1])))
-                }
-                _ => None,
-            };
+            let count = prefs.leds(zone);
+            let resized = (count != zone.leds.len())
+                .then(|| spread(count, zone.leds.first().map_or(0.5, |p| p[1])));
             let positions = resized.as_ref().unwrap_or(&zone.leds);
             lengths.push(positions.len());
             let place = |p: &[f32; 2]| zone_prefs.enabled.then_some(*p);
@@ -56,6 +53,24 @@ impl Layout {
         out.extend(self.leds.iter().map(|led| match led {
             Some([x, y]) => correction.apply(sampler.rgb8(f64::from(*x), f64::from(*y))),
             None => Rgb::BLACK,
+        }));
+    }
+
+    /// Every lit LED in one colour, with a gentle wave of brightness running along them. That
+    /// keeps a device busy as an effect does, which a still colour would not.
+    pub fn wave(&self, color: Rgb, time: f64, correction: &Correction, out: &mut Vec<Rgb>) {
+        const LEDS: f64 = 12.0;
+        const SECONDS: f64 = 2.0;
+        out.clear();
+        out.extend(self.leds.iter().enumerate().map(|(i, led)| {
+            let turn = (time / SECONDS - i as f64 / LEDS) * std::f64::consts::TAU;
+            let level = 0.7 + 0.3 * turn.cos();
+            let dim = |v: u8| (f64::from(v) * level + 0.5) as u8;
+            if led.is_some() {
+                correction.apply([color.r, color.g, color.b].map(dim))
+            } else {
+                Rgb::BLACK
+            }
         }));
     }
 

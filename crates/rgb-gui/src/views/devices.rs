@@ -5,7 +5,7 @@ use crate::icons;
 use crate::state::{Engine, State};
 use crate::theme::{PAGE, stage};
 use rgb_core::config::{ChannelOrder, GAMMA, ZonePrefs};
-use rgb_core::ipc::{DeviceState, DeviceStatus};
+use rgb_core::ipc::{ColorTest, DeviceState, DeviceStatus, TestColor};
 use rgb_core::{Support, Zone};
 use rune::{Color, El, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
@@ -165,9 +165,22 @@ fn device_row(s: &State, k: &Kit, d: &DeviceStatus) -> El {
 
 fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
     let info = &d.info;
-    let identify = (d.state == DeviceState::Active).then(|| {
-        let id = info.id.clone();
-        Button::new("Flash to identify").on_press(move |s: &mut State| s.identify(&id)).build(k)
+    let tools = (d.state == DeviceState::Active).then(|| {
+        let (flash, test) = (info.id.clone(), info.id.clone());
+        row()
+            .gap(8.0)
+            .child(
+                Button::new("Test colors")
+                    .disabled(d.testing.is_some())
+                    .on_press(move |s: &mut State| s.test_colors(&test, Some(ColorTest::All)))
+                    .build(k)
+                    .key("test-colors"),
+            )
+            .child(
+                Button::new("Flash to identify")
+                    .on_press(move |s: &mut State| s.identify(&flash))
+                    .build(k),
+            )
     });
     let header = row()
         .w_full()
@@ -191,7 +204,7 @@ fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
                         .color(k.c.text_muted),
                 ),
         )
-        .children(identify);
+        .children(tools);
     let body = col().key(format!("details-{}", info.id)).w_full().max_w(620.0).pr(4.0).gap(28.0);
     let body = body.child(header);
     let body = match (&info.support, &d.state) {
@@ -204,7 +217,9 @@ fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
         )),
         _ => body,
     };
-    let picture = (!info.zones.is_empty()).then(|| {
+    let test = d.testing.filter(|_| d.state == DeviceState::Active);
+    // The drawing shows the effect, so not while something else is shown.
+    let picture = (!info.zones.is_empty() && test.is_none()).then(|| {
         el().w_full()
             .h(PICTURE.1)
             .radius(12.0)
@@ -216,6 +231,7 @@ fn details(s: &State, k: &Kit, layer: &mut Vec<El>, d: &DeviceStatus) -> El {
             .child(el().size(PICTURE.0, PICTURE.1).live_shape(&s.preview.device))
     });
     body.children(picture)
+        .children(test.map(|color| color_test(k, d, color)))
         .child(color(k, d))
         .children((!info.zones.is_empty()).then(|| zones(s, k, d)))
         .child(col().w_full().gap(12.0).child(heading(k, "Behavior")).child(lifecycle::rows(
@@ -324,10 +340,7 @@ fn zone(s: &State, k: &Kit, d: &DeviceStatus, z: &Zone) -> El {
     };
     let (flip, turn) =
         (change(|p, _| p.enabled = !p.enabled), change(|p, _| p.reversed = !p.reversed));
-    let count = match (z.resizable_to, prefs.leds) {
-        (Some(max), Some(n)) => n.min(max),
-        _ => z.leds.len(),
-    };
+    let count = d.prefs.leds(z);
     let reverse = (count > 1).then(|| {
         Button::new(if prefs.reversed { "Reversed" } else { "Reverse" })
             .variant(if prefs.reversed {
@@ -415,6 +428,51 @@ fn length(s: &State, k: &Kit, d: &DeviceStatus, z: &Zone, count: usize, most: us
     col().w_full().gap(8.0).child(line).child(slider).child(search)
 }
 
+/// Which plain color the device shows, and what to make of it.
+fn color_test(k: &Kit, d: &DeviceStatus, color: TestColor) -> El {
+    let (pick, end) = (d.info.id.clone(), d.info.id.clone());
+    let labels = TestColor::ALL.map(TestColor::label);
+    let current = TestColor::ALL.iter().position(|c| *c == color);
+    let colors = SegmentedControl::new(&labels, current)
+        .key("test-color")
+        .label("Test color")
+        .fit()
+        .on_pick(move |s: &mut State, i, _| {
+            s.test_colors(&pick, Some(ColorTest::Only(TestColor::ALL[i])));
+        });
+    let done = Button::new("Done")
+        .on_press(move |s: &mut State| s.test_colors(&end, None))
+        .build(k)
+        .key("test-done");
+    let what = match color {
+        TestColor::Amber => {
+            "This should look orange. If it looks pale or white, raise Gamma below until it does \
+             not. Pick Amber here to keep it on while you do."
+                .to_string()
+        }
+        _ => {
+            let name = color.label().to_lowercase();
+            format!(
+                "Everything on this device should be {name}, getting a little brighter and darker. \
+                 White or any other color here does not come from the effect. If the whole device \
+                 shows a different plain color, change Channel order below."
+            )
+        }
+    };
+    col()
+        .key("color-test")
+        .role("group")
+        .label("Color test")
+        .w_full()
+        .px(16.0)
+        .py(16.0)
+        .gap(12.0)
+        .radius(12.0)
+        .fill(k.c.text_base.alpha(0.06))
+        .child(row().w_full().center_y().justify_between().child(colors.build(k)).child(done))
+        .child(muted(k, what))
+}
+
 fn finder(k: &Kit, f: &Finder) -> El {
     let answer = |label: &str, key: &str, on: bool| {
         Button::new(label)
@@ -455,7 +513,7 @@ fn finder(k: &Kit, f: &Finder) -> El {
 
 fn facts(k: &Kit, d: &DeviceStatus) -> El {
     let info = &d.info;
-    let leds: usize = info.zones.iter().map(|z| z.leds.len()).sum();
+    let leds: usize = info.zones.iter().map(|z| d.prefs.leds(z)).sum();
     let mut facts = vec![
         ("Connection", info.connection.label().to_string()),
         ("Hardware ID", info.hardware_id.clone()),

@@ -3,12 +3,12 @@
 //! Each message is one line of JSON. A client sends a [`Request`] and reads one [`Response`].
 
 use crate::config::{DevicePrefs, Settings};
-use crate::{DeviceInfo, Listen, Live, SoundApp, config::Lighting};
+use crate::{DeviceInfo, Listen, Live, Rgb, SoundApp, config::Lighting};
 use serde::{Deserialize, Serialize};
 use std::io::{BufRead, Read, Write};
 
 /// Bumped when a message changes shape, so mismatched programs say so.
-pub const PROTOCOL: u32 = 5;
+pub const PROTOCOL: u32 = 6;
 /// Longest accepted line. An imported effect is at most 1 MiB, more once escaped.
 pub const MAX_LINE: u64 = 8 * 1024 * 1024;
 
@@ -53,6 +53,13 @@ pub enum Request {
         device: String,
         led: Option<OneLed>,
     },
+    /// Shows a plain color on an enabled device, going through all of them and then ending, or
+    /// staying on one. `null` ends it. The device's own settings apply, so that they can be tuned
+    /// to it. Staying ends by itself after a while.
+    TestColors {
+        device: String,
+        test: Option<ColorTest>,
+    },
     Rescan,
     /// Asks which apps have sound that could be followed.
     SoundApps,
@@ -68,8 +75,64 @@ pub enum Request {
     DeleteEffect {
         effect: String,
     },
+    /// Uses another profile.
+    UseProfile {
+        name: String,
+    },
+    /// Starts a profile that is the same as the one in use, and uses it.
+    AddProfile {
+        name: String,
+    },
+    /// Gives the profile in use another name.
+    RenameProfile {
+        name: String,
+    },
+    DeleteProfile {
+        name: String,
+    },
     Diagnostics,
     Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ColorTest {
+    All,
+    Only(TestColor),
+}
+
+/// The first three use one channel each, so nothing else can show unless something is wrong.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum TestColor {
+    Red,
+    Green,
+    Blue,
+    /// Turns pale on LEDs that need their gamma corrected.
+    Amber,
+}
+
+impl TestColor {
+    pub const ALL: [TestColor; 4] =
+        [TestColor::Red, TestColor::Green, TestColor::Blue, TestColor::Amber];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TestColor::Red => "Red",
+            TestColor::Green => "Green",
+            TestColor::Blue => "Blue",
+            TestColor::Amber => "Amber",
+        }
+    }
+
+    pub fn color(self) -> Rgb {
+        match self {
+            TestColor::Red => Rgb::new(255, 0, 0),
+            TestColor::Green => Rgb::new(0, 255, 0),
+            TestColor::Blue => Rgb::new(0, 0, 255),
+            TestColor::Amber => Rgb::new(255, 154, 46),
+        }
+    }
 }
 
 /// One LED of a zone, counted from 0.
@@ -122,6 +185,9 @@ pub struct Status {
     /// The effect's own clock in seconds, already scaled by speed.
     pub time: f64,
     pub settings: Settings,
+    /// The profile in use, and the names of all.
+    pub profile: String,
+    pub profiles: Vec<String>,
     pub devices: Vec<DeviceStatus>,
     /// Other lighting software that may fight over the same devices.
     pub conflicts: Vec<String>,
@@ -142,6 +208,9 @@ pub struct DeviceStatus {
     /// The only LED that is lit, while [`Request::ShowLed`] is in effect.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub only: Option<OneLed>,
+    /// The plain color it shows, while [`Request::TestColors`] is in effect.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testing: Option<TestColor>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

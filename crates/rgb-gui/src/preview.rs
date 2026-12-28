@@ -249,13 +249,7 @@ fn lamp(shape: Shape, x: f32, y: f32, size: f32, [r, g, b]: [u8; 3]) -> Shape {
 
 /// Lays a device's zones out one row each, keeping the order they are lit in.
 fn arrange(zones: &[Zone], prefs: &DevicePrefs, width: f32, height: f32) -> (Vec<[f32; 2]>, f32) {
-    let count = |z: &Zone| {
-        let chosen = prefs.zones.get(&z.id).and_then(|p| p.leds);
-        match (z.resizable_to, chosen) {
-            (Some(max), Some(n)) => n.min(max),
-            _ => z.leds.len(),
-        }
-    };
+    let count = |z: &Zone| prefs.leds(z);
     let longest = zones.iter().map(count).max().unwrap_or(0).max(1) as f32;
     let row = height / zones.len().max(1) as f32;
     let pitch = (width / longest).min(row).min(34.0);

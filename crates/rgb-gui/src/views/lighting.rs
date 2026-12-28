@@ -1,4 +1,4 @@
-use super::lifecycle::choose;
+use super::lifecycle::{MENU, choose};
 use super::{ask, color_button, heading, muted, picker, scroller, setting, slider, strong};
 use crate::icons;
 use crate::state::{ColorTarget, State};
@@ -292,7 +292,7 @@ fn listen_to(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         }
     };
     let ask = State::find_sound_apps;
-    let menu = choose(s, k, layer, "listen".into(), title, &options, current, ask, pick);
+    let menu = choose(s, k, layer, "listen".into(), title, &options, current, MENU, ask, pick);
     setting(k, title, Some("Apps appear here once they have played something."), menu)
 }
 

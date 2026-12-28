@@ -165,8 +165,8 @@ fn logo_and_headers_follow_the_effect() {
     let before = (Instant::now(), bus.count());
     std::thread::sleep(Duration::from_millis(1000));
     let rate = (bus.count() - before.1) as f64 / before.0.elapsed().as_secs_f64();
-    // The logo and two headers at 15 pictures a second.
-    assert!((100.0..=290.0).contains(&rate), "{rate} reports a second");
+    // The logo and two headers at 12.8 pictures a second.
+    assert!((100.0..=245.0).contains(&rate), "{rate} reports a second");
 
     let lit = |h| bus.header(h).iter().filter(|c| c.is_some_and(|c| c != [0; 3])).count();
     assert_eq!([lit(0), lit(1), lit(2)], [12, 0, 7]);

@@ -142,6 +142,14 @@ mod windows {
             self.0.handle(Request::SetLighting { change });
         }
 
+        fn profiles(&self) -> (Vec<String>, String) {
+            self.0.profiles()
+        }
+
+        fn use_profile(&self, name: &str) {
+            self.0.handle(Request::UseProfile { name: name.into() });
+        }
+
         fn suspend(&self) {
             self.0.suspend();
         }

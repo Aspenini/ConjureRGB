@@ -1,7 +1,7 @@
 //! The application's own settings. Portable effects are REXF files and are never stored here;
 //! only which one is selected and the values picked for its parameters.
 
-use crate::{ExitAction, LogLevel};
+use crate::{ExitAction, LogLevel, Zone};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -17,6 +17,26 @@ pub struct Config {
     pub lighting: Lighting,
     pub settings: Settings,
     pub devices: BTreeMap<String, DevicePrefs>,
+    /// Name of the profile in use. What it holds is the rest of this file, so every change goes
+    /// into it and switching loses nothing.
+    pub profile: String,
+    /// The profiles that are not in use, by name.
+    pub other_profiles: BTreeMap<String, Profile>,
+}
+
+/// Lighting, and what each device does with it. How a device's colors are corrected and how many
+/// LEDs it has are about the hardware, so they are the same in every profile.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Profile {
+    pub lighting: Lighting,
+    pub devices: BTreeMap<String, ProfileDevice>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ProfileDevice {
+    pub enabled: bool,
+    pub brightness: f64,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -157,6 +177,8 @@ impl Default for Config {
             lighting: Lighting::default(),
             settings: Settings::default(),
             devices: BTreeMap::new(),
+            profile: FIRST_PROFILE.into(),
+            other_profiles: BTreeMap::new(),
         }
     }
 }
@@ -229,6 +251,11 @@ impl Default for ZonePrefs {
     }
 }
 
+/// What the profile is called that there is from the start.
+pub const FIRST_PROFILE: &str = "Default";
+/// Longest name of a profile, in characters.
+pub const PROFILE_NAME: usize = 40;
+
 pub const SPEED: std::ops::RangeInclusive<f64> = 0.1..=4.0;
 pub const FPS: std::ops::RangeInclusive<u32> = 5..=60;
 pub const GAMMA: std::ops::RangeInclusive<f64> = 0.5..=3.0;
@@ -250,6 +277,11 @@ impl Lighting {
         self.playback.get(&self.effect).copied().unwrap_or(self.usual)
     }
 
+    fn sanitize(&mut self) {
+        self.usual.sanitize();
+        self.playback.values_mut().for_each(Playback::sanitize);
+    }
+
     /// Changes how the selected effect plays, and no other. What is usual is not stored.
     pub fn play(&mut self, mut playback: Playback) {
         playback.sanitize();
@@ -262,6 +294,14 @@ impl Lighting {
 }
 
 impl DevicePrefs {
+    /// How many LEDs a zone has, by what the user set where the hardware cannot tell.
+    pub fn leds(&self, zone: &Zone) -> usize {
+        match (zone.resizable_to, self.zones.get(&zone.id).and_then(|z| z.leds)) {
+            (Some(most), Some(count)) => count.min(most),
+            _ => zone.leds.len(),
+        }
+    }
+
     pub fn sanitize(&mut self) {
         self.brightness = within(self.brightness, 0.0..=1.0, 1.0);
         self.gamma = within(self.gamma, GAMMA, 1.0);
@@ -275,10 +315,106 @@ impl Config {
     /// Brings hand-edited or older values back into range.
     pub fn sanitize(&mut self) {
         self.version = VERSION;
-        self.lighting.usual.sanitize();
-        self.lighting.playback.values_mut().for_each(Playback::sanitize);
+        self.lighting.sanitize();
         self.settings.fps = self.settings.fps.clamp(*FPS.start(), *FPS.end());
         self.devices.values_mut().for_each(DevicePrefs::sanitize);
+        for profile in self.other_profiles.values_mut() {
+            profile.lighting.sanitize();
+            for device in profile.devices.values_mut() {
+                device.brightness = within(device.brightness, 0.0..=1.0, 1.0);
+            }
+        }
+        if self.profile.trim().is_empty() {
+            self.profile = FIRST_PROFILE.into();
+        }
+        // The one in use is not also among the others.
+        self.other_profiles.remove(&self.profile);
+    }
+
+    /// The names of all profiles, the one in use among them, in alphabetical order.
+    pub fn profiles(&self) -> Vec<String> {
+        let mut names: Vec<String> = self.other_profiles.keys().cloned().collect();
+        names.push(self.profile.clone());
+        names.sort_by_cached_key(|n| n.to_lowercase());
+        names
+    }
+
+    /// A profile's name as it is stored, whichever way its letters are cased.
+    fn find_profile(&self, name: &str) -> Option<String> {
+        let wanted = name.trim().to_lowercase();
+        self.profiles().into_iter().find(|n| n.to_lowercase() == wanted)
+    }
+
+    fn new_profile_name(&self, name: &str, except: Option<&str>) -> Result<String, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("a profile needs a name".into());
+        }
+        if name.chars().count() > PROFILE_NAME || name.chars().any(char::is_control) {
+            return Err(format!("a profile's name has at most {PROFILE_NAME} characters"));
+        }
+        match self.find_profile(name).filter(|n| Some(n.as_str()) != except) {
+            Some(taken) => Err(format!("there is already a profile named {taken}")),
+            None => Ok(name.into()),
+        }
+    }
+
+    /// What the profile in use holds now.
+    fn current_profile(&self) -> Profile {
+        let device =
+            |p: &DevicePrefs| ProfileDevice { enabled: p.enabled, brightness: p.brightness };
+        Profile {
+            lighting: self.lighting.clone(),
+            devices: self.devices.iter().map(|(id, p)| (id.clone(), device(p))).collect(),
+        }
+    }
+
+    /// Starts a profile that is the same as the one in use, and uses it.
+    pub fn add_profile(&mut self, name: &str) -> Result<(), String> {
+        let name = self.new_profile_name(name, None)?;
+        let before = self.current_profile();
+        self.other_profiles.insert(std::mem::replace(&mut self.profile, name), before);
+        Ok(())
+    }
+
+    /// Uses another profile. Devices it does not know stay as they are.
+    pub fn use_profile(&mut self, name: &str) -> Result<(), String> {
+        let name = self.find_profile(name).ok_or("there is no such profile")?;
+        let Some(next) = self.other_profiles.remove(&name) else { return Ok(()) };
+        let before = self.current_profile();
+        self.other_profiles.insert(std::mem::replace(&mut self.profile, name), before);
+        self.lighting = next.lighting;
+        self.lighting.paused = false;
+        for (id, device) in next.devices {
+            if let Some(prefs) = self.devices.get_mut(&id) {
+                (prefs.enabled, prefs.brightness) = (device.enabled, device.brightness);
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the profile in use another name.
+    pub fn rename_profile(&mut self, name: &str) -> Result<(), String> {
+        self.profile = self.new_profile_name(name, Some(&self.profile))?;
+        Ok(())
+    }
+
+    /// Deletes a profile. The one in use cannot be deleted.
+    pub fn delete_profile(&mut self, name: &str) -> Result<(), String> {
+        let name = self.find_profile(name).ok_or("there is no such profile")?;
+        match self.other_profiles.remove(&name) {
+            Some(_) => Ok(()),
+            None => Err("the profile in use cannot be deleted; switch to another first".into()),
+        }
+    }
+
+    /// Forgets what every profile has for an effect that is gone.
+    pub fn forget_effect(&mut self, effect: &str) {
+        let others = self.other_profiles.values_mut().map(|p| &mut p.lighting);
+        for lighting in others.chain([&mut self.lighting]) {
+            lighting.parameters.remove(effect);
+            lighting.playback.remove(effect);
+        }
     }
 
     /// Loads the file, or starts from defaults. A file that cannot be used is copied aside first,
@@ -367,6 +503,67 @@ mod tests {
         lighting.effect = "a".into();
         lighting.play(usual);
         assert!(lighting.playback.is_empty());
+    }
+
+    #[test]
+    fn profiles_keep_their_own_lighting_and_devices() {
+        let mut config = Config::default();
+        let on = DevicePrefs { enabled: true, gamma: 2.2, ..Default::default() };
+        config.devices.insert("fans".into(), on);
+        config.add_profile(" Night ").unwrap();
+        assert_eq!(config.profiles(), ["Default", "Night"]);
+        assert_eq!(config.profile, "Night");
+        config.lighting.effect = "dim".into();
+        config.lighting.paused = true;
+        let fans = config.devices.get_mut("fans").unwrap();
+        (fans.enabled, fans.gamma) = (false, 1.8);
+        // One the other profile has never seen.
+        config.devices.insert("lamp".into(), DevicePrefs { enabled: true, ..Default::default() });
+
+        config.use_profile("default").unwrap();
+        assert_eq!(config.lighting, Lighting::default());
+        assert!(config.devices["fans"].enabled);
+        assert_eq!(config.devices["fans"].gamma, 1.8, "about the hardware, not the profile");
+        assert!(config.devices["lamp"].enabled, "left as it was");
+        config.devices.remove("lamp");
+        config.sanitize();
+
+        config.use_profile("Night").unwrap();
+        assert_eq!(config.lighting.effect, "dim");
+        assert!(!config.lighting.paused, "switching starts the lighting");
+        assert!(!config.devices["fans"].enabled);
+        assert!(!config.devices.contains_key("lamp"), "a forgotten device stays forgotten");
+        config.use_profile("Night").unwrap();
+        assert_eq!(config.lighting.effect, "dim", "already in use");
+    }
+
+    #[test]
+    fn profile_names_are_checked() {
+        let mut config = Config::default();
+        config.add_profile("Night").unwrap();
+        for bad in ["", "  ", "night", "DEFAULT", "a\nb", &"x".repeat(41)] {
+            assert!(config.add_profile(bad).is_err(), "{bad:?}");
+        }
+        assert!(config.rename_profile("default").is_err());
+        config.rename_profile("NIGHT").unwrap();
+        assert_eq!(config.profiles(), ["Default", "NIGHT"]);
+        assert!(config.delete_profile("night").is_err(), "it is in use");
+        assert!(config.use_profile("Gaming").is_err());
+        config.delete_profile("Default").unwrap();
+        assert_eq!(config.profiles(), ["NIGHT"]);
+    }
+
+    #[test]
+    fn leds_are_counted_as_the_user_set_them() {
+        let mut header = Zone::strip("h", "Header", 0, 0.5);
+        header.resizable_to = Some(120);
+        let mut prefs = DevicePrefs::default();
+        assert_eq!(prefs.leds(&header), 0);
+        for (set, counted) in [(12, 12), (500, 120)] {
+            prefs.zones.insert("h".into(), ZonePrefs { leds: Some(set), ..Default::default() });
+            assert_eq!(prefs.leds(&header), counted);
+        }
+        assert_eq!(prefs.leds(&Zone::strip("logo", "Logo", 3, 0.5)), 3);
     }
 
     #[test]

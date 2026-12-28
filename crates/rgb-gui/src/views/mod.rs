@@ -22,17 +22,18 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
         devices::confirm(s, &k, &mut layer);
     }
     lighting::confirm_delete(s, &k, &mut layer);
+    settings::confirm_delete(s, &k, &mut layer);
     let body = col()
         .w_full()
         .h_full()
         .fill(k.c.page)
-        .child(titlebar(s, cx, &k))
+        .child(titlebar(s, cx, &k, &mut layer))
         .child(page)
         .children(notice(s, &k));
     rune_kit::root(body, layer)
 }
 
-fn titlebar(s: &State, cx: &Cx<State>, k: &Kit) -> El {
+fn titlebar(s: &State, cx: &Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
     let insets = cx.chrome_insets();
     let tab = |page: Page, label: &'static str| {
         let on = s.page == page;
@@ -78,6 +79,26 @@ fn titlebar(s: &State, cx: &Cx<State>, k: &Kit) -> El {
         )
         .child(el().grow(1.0))
         .child(engine_state(s, k))
+        .children(profile(s, k, layer))
+}
+
+/// Switches profiles, once there is more than one.
+fn profile(s: &State, k: &Kit, layer: &mut Vec<El>) -> Option<El> {
+    let names: Vec<&str> = s.status.profiles.iter().map(String::as_str).collect();
+    (names.len() > 1 && s.is_connected()).then(|| {
+        lifecycle::choose(
+            s,
+            k,
+            layer,
+            "profile".into(),
+            "Profile",
+            &names,
+            &s.status.profile,
+            168.0,
+            |_| {},
+            State::use_profile,
+        )
+    })
 }
 
 fn engine_state(s: &State, k: &Kit) -> El {

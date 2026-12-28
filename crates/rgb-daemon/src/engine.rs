@@ -1,5 +1,5 @@
 use crate::worker::{Event, Worker};
-use rgb_core::config::{Config, DevicePrefs, Settings, WakeAction};
+use rgb_core::config::{Config, DevicePrefs, Lifecycle, Settings, WakeAction};
 use rgb_core::ipc::*;
 use rgb_core::*;
 use rgb_effects::{Clock, Correction, Layout, Library, Player};
@@ -39,6 +39,10 @@ const IDENTIFY: Duration = Duration::from_millis(3000);
 const IDENTIFY_HALF: u128 = 500;
 /// How long one LED stays lit alone if nobody asks for another.
 const ONE_LED: Duration = Duration::from_secs(120);
+/// How long each color of a test that goes through all of them is shown.
+const TEST_COLOR: Duration = Duration::from_secs(6);
+/// How long a test stays on one color.
+const TEST_HOLD: Duration = Duration::from_secs(300);
 /// Longer than the slowest driver takes to start, and within the five seconds Windows gives a
 /// program when it shuts down.
 const STOP_LIMIT: Duration = Duration::from_millis(4000);
@@ -108,7 +112,29 @@ struct Device {
     stale: bool,
     identify: Option<Instant>,
     alone: Option<Alone>,
+    test: Option<Test>,
     retries: u32,
+}
+
+/// A device showing plain colors.
+struct Test {
+    which: ColorTest,
+    start: Instant,
+    /// What it showed last.
+    color: TestColor,
+}
+
+impl Test {
+    /// The color for a moment, or `None` once the test is over.
+    fn color(&self, elapsed: Duration) -> Option<TestColor> {
+        match self.which {
+            ColorTest::Only(color) => (elapsed < TEST_HOLD).then_some(color),
+            ColorTest::All => {
+                let step = elapsed.as_secs_f64() / TEST_COLOR.as_secs_f64();
+                TestColor::ALL.get(step as usize).copied()
+            }
+        }
+    }
 }
 
 /// One LED lit by itself.
@@ -147,9 +173,36 @@ impl Device {
         {
             worker.finish(action.supported_by(&self.info.exit_actions));
         }
+        self.stop_showing();
+        self.state = state;
+    }
+
+    /// Ends whatever is shown in place of the effect.
+    fn stop_showing(&mut self) {
         self.identify = None;
         self.alone = None;
-        self.state = state;
+        self.test = None;
+        self.stale = true;
+    }
+
+    /// Lets it start afresh, after a problem too.
+    fn turn_on(&mut self) {
+        self.retries = 0;
+        if matches!(self.state, DeviceState::Failed { .. } | DeviceState::Asleep) {
+            self.state = DeviceState::Off;
+        }
+    }
+
+    /// Gives it up because the user no longer wants it controlled.
+    fn turn_off(&mut self, prefs: &DevicePrefs, all: &Lifecycle) {
+        let release = self.info.exit_actions.contains(&ExitKind::Release);
+        let action = if release { ExitAction::Release } else { prefs.exit.unwrap_or(all.exit) };
+        let next = match self.state {
+            DeviceState::Disconnected => DeviceState::Disconnected,
+            DeviceState::Unsupported => DeviceState::Unsupported,
+            _ => DeviceState::Off,
+        };
+        self.finish(action, next);
     }
 }
 
@@ -216,6 +269,12 @@ impl Engine {
     /// Looks for devices again, after something was plugged in or pulled out.
     pub fn rescan(&self) {
         self.shared.send(Task::Scan);
+    }
+
+    /// The names of all profiles, and that of the one in use.
+    pub fn profiles(&self) -> (Vec<String>, String) {
+        let state = self.shared.lock();
+        (state.config.profiles(), state.config.profile.clone())
     }
 
     pub fn is_paused(&self) -> bool {
@@ -287,8 +346,8 @@ impl State {
         self.revision += 1;
     }
 
-    /// Prepares the selected effect, falling back to the first one if it no longer exists.
-    /// Gets the selected effect ready, with its values, direction and brightness.
+    /// Gets the selected effect ready, with its values, direction and brightness. Falls back to
+    /// the first effect if it no longer exists.
     fn load_player(&mut self) {
         let lighting = &mut self.config.lighting;
         let effect = self.library.get(&lighting.effect).or(self.library.effects().first());
@@ -329,14 +388,14 @@ impl State {
         player.set_time(time);
         let mut moving = self.clock.is_running() && player.moves_after(time);
         let mut fastest = 0f32;
-        let mut ended = false;
+        let mut changed = false;
         for device in self.devices.values_mut().filter(|d| d.state == DeviceState::Active) {
             let Some(worker) = &device.worker else { continue };
             fastest = fastest.max(device.info.max_fps);
             if device.alone.as_ref().is_some_and(|a| a.until <= now) {
                 device.alone = None;
                 device.stale = true;
-                ended = true;
+                changed = true;
             }
             if let Some(alone) = &device.alone {
                 device.frame.clear();
@@ -360,7 +419,20 @@ impl State {
                 }
                 None => {
                     device.identify = None;
-                    device.layout.render(player.sampler(), &device.correction, &mut device.frame);
+                    let (layout, correction) = (&device.layout, &device.correction);
+                    let test = device.test.as_mut().and_then(|test| {
+                        let elapsed = now.saturating_duration_since(test.start);
+                        let color = test.color(elapsed)?;
+                        changed |= std::mem::replace(&mut test.color, color) != color;
+                        Some((color.color(), elapsed.as_secs_f64()))
+                    });
+                    if let Some((color, elapsed)) = test {
+                        layout.wave(color, elapsed, correction, &mut device.frame);
+                        moving = true;
+                    } else {
+                        changed |= device.test.take().is_some();
+                        layout.render(player.sampler(), correction, &mut device.frame);
+                    }
                 }
             }
             if std::mem::take(&mut device.stale) || device.frame != device.shown {
@@ -368,7 +440,7 @@ impl State {
                 device.shown.clone_from(&device.frame);
             }
         }
-        if ended {
+        if changed {
             self.touch();
         }
         let fps = fastest.min(self.config.settings.fps as f32);
@@ -386,6 +458,7 @@ impl State {
                 .as_ref()
                 .filter(|_| d.state == DeviceState::Active)
                 .map(|a| a.led.clone()),
+            testing: d.test.as_ref().filter(|_| d.state == DeviceState::Active).map(|t| t.color),
         });
         Status {
             protocol: PROTOCOL,
@@ -395,6 +468,8 @@ impl State {
             lighting: self.config.lighting.clone(),
             time: self.clock.time(Instant::now()),
             settings: self.config.settings.clone(),
+            profile: self.config.profile.clone(),
+            profiles: self.config.profiles(),
             devices: devices.collect(),
             conflicts: self.conflicts.clone(),
             scanning: self.scanning,
@@ -578,6 +653,7 @@ impl Shared {
             stale: true,
             identify: None,
             alone: None,
+            test: None,
             retries: 0,
         };
         state.devices.insert(id.clone(), device);
@@ -647,7 +723,7 @@ impl Shared {
             Event::Failed(error) => {
                 self.log.warn(format_args!("{name}: {error}"));
                 if device.is_running() {
-                    device.alone = None;
+                    device.stop_showing();
                     device.state = DeviceState::Failed { message: error.to_string() };
                     if matches!(error, DeviceError::Unexpected(_)) {
                         // Do not keep talking to something that is not what it should be.
@@ -782,20 +858,9 @@ impl Shared {
                         Support::Experimental { .. } => prefs.accepted_experimental = true,
                         Support::Verified => {}
                     }
-                    device.retries = 0;
-                    if matches!(device.state, DeviceState::Failed { .. } | DeviceState::Asleep) {
-                        device.state = DeviceState::Off;
-                    }
+                    device.turn_on();
                 } else {
-                    let exit = prefs.exit.unwrap_or(state.config.settings.lifecycle.exit);
-                    let release = device.info.exit_actions.contains(&ExitKind::Release);
-                    let action = if release { ExitAction::Release } else { exit };
-                    let next = match device.state {
-                        DeviceState::Disconnected => DeviceState::Disconnected,
-                        DeviceState::Unsupported => DeviceState::Unsupported,
-                        _ => DeviceState::Off,
-                    };
-                    device.finish(action, next);
+                    device.turn_off(prefs, &state.config.settings.lifecycle);
                 }
                 prefs.enabled = enabled;
                 prefs.name.clone_from(&device.info.name);
@@ -832,6 +897,9 @@ impl Shared {
                     return Err("turn the device off before forgetting it".into());
                 }
                 state.config.devices.remove(&id).ok_or("there is nothing saved for that device")?;
+                for profile in state.config.other_profiles.values_mut() {
+                    profile.devices.remove(&id);
+                }
                 state.devices.retain(|k, d| *k != id || d.state != DeviceState::Disconnected);
                 state.arrange(&id);
             }
@@ -851,9 +919,56 @@ impl Shared {
                     Some(led) => Some(Alone::new(led, &device.info, &device.layout, now)?),
                     None => None,
                 };
+                device.stop_showing();
                 device.alone = alone;
-                device.stale = true;
             }
+            Request::TestColors { device: id, test } => {
+                let device = state.devices.get_mut(&id).ok_or("there is no such device")?;
+                if test.is_some() && device.state != DeviceState::Active {
+                    return Err("only a device that is turned on can show colors".into());
+                }
+                device.stop_showing();
+                device.test = test.map(|which| Test {
+                    which,
+                    start: now,
+                    color: match which {
+                        ColorTest::All => TestColor::ALL[0],
+                        ColorTest::Only(color) => color,
+                    },
+                });
+            }
+            Request::UseProfile { name } => {
+                let before = state.config.clone();
+                state.config.use_profile(&name)?;
+                if state.config.profile != before.profile {
+                    self.log.info(format_args!("profile {} is in use", state.config.profile));
+                    let State { config, devices, .. } = &mut *state;
+                    for (id, prefs) in &config.devices {
+                        let was = before.devices.get(id).is_some_and(|p| p.enabled);
+                        match devices.get_mut(id) {
+                            Some(device) if prefs.enabled && !was => device.turn_on(),
+                            Some(device) if was && !prefs.enabled => {
+                                device.turn_off(prefs, &config.settings.lifecycle);
+                            }
+                            _ => {}
+                        }
+                    }
+                    devices.retain(|id, d| {
+                        d.state != DeviceState::Disconnected
+                            || config.devices.get(id).is_some_and(|p| p.enabled)
+                    });
+                    if state.config.lighting.listen != before.lighting.listen {
+                        state.sensors.retain(|(sense, _)| *sense != Sense::Sound);
+                    }
+                    state.load_player();
+                    state.clock.restart(now);
+                    state.update_rate(now);
+                    self.start_enabled(state);
+                }
+            }
+            Request::AddProfile { name } => state.config.add_profile(&name)?,
+            Request::RenameProfile { name } => state.config.rename_profile(&name)?,
+            Request::DeleteProfile { name } => state.config.delete_profile(&name)?,
             Request::Rescan => {
                 state.devices.values_mut().for_each(|d| d.retries = 0);
                 state.scanning = true;
@@ -878,8 +993,7 @@ impl Shared {
             }
             Request::DeleteEffect { effect } => {
                 state.library.delete(&effect)?;
-                state.config.lighting.parameters.remove(&effect);
-                state.config.lighting.playback.remove(&effect);
+                state.config.forget_effect(&effect);
                 state.effects_revision += 1;
                 state.load_player();
                 state.update_rate(now);
@@ -928,7 +1042,7 @@ impl Shared {
                 d.prefs.enabled, d.state, d.writes
             );
             for z in &i.zones {
-                let _ = writeln!(out, "    zone {}: {} LEDs", z.id, z.leds.len());
+                let _ = writeln!(out, "    zone {}: {} LEDs", z.id, d.prefs.leds(z));
             }
         }
         for backend in &self.environment.backends {

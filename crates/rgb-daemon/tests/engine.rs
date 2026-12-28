@@ -492,3 +492,95 @@ fn each_effect_keeps_its_own_speed_and_brightness() {
     let own = Playback { speed: 2.0, brightness: 0.2, reverse: true };
     assert_eq!(rig.status().lighting.now(), own);
 }
+
+#[test]
+fn a_color_test_shows_only_that_color() {
+    let rig = Rig::new("colors");
+    let ask = |test| rig.engine.handle(Request::TestColors { device: GPU.into(), test });
+    assert!(matches!(ask(Some(ColorTest::All)), Response::Error { .. }), "it is off");
+    rig.enable(GPU);
+    let shows = |ok: fn(&Rgb) -> bool| {
+        let frame = rig.mock(GPU).record().last;
+        !frame.is_empty() && frame.iter().all(ok)
+    };
+    let testing = || device(&rig.status(), GPU).testing;
+    assert_eq!(ask(Some(ColorTest::All)), Response::Ok);
+    assert_eq!(testing(), Some(TestColor::Red), "it begins with red");
+    wait("plain red", || shows(|c| c.r > 90 && c.g == 0 && c.b == 0));
+    let frames = rig.mock(GPU).record().frames;
+    wait("it to keep moving", || rig.mock(GPU).record().frames > frames + 3);
+    for (color, ok) in [
+        (TestColor::Green, (|c| c.g > 90 && c.r == 0 && c.b == 0) as fn(&Rgb) -> bool),
+        (TestColor::Blue, |c| c.b > 90 && c.r == 0 && c.g == 0),
+        (TestColor::Amber, |c| c.r > c.g && c.g > c.b && c.b > 0),
+    ] {
+        assert_eq!(ask(Some(ColorTest::Only(color))), Response::Ok);
+        assert_eq!(testing(), Some(color));
+        wait(color.label(), || shows(ok));
+    }
+    // The device's own settings apply, and changing them does not end the test.
+    let prefs = DevicePrefs { gain: [1.0, 0.0, 0.0], ..Default::default() };
+    rig.ok(Request::SetDevicePrefs { device: GPU.into(), prefs: Box::new(prefs) });
+    wait("amber without green and blue", || shows(|c| c.r > 90 && c.g == 0 && c.b == 0));
+    assert_eq!(testing(), Some(TestColor::Amber));
+    assert_eq!(ask(None), Response::Ok);
+    assert_eq!(testing(), None);
+    ask(Some(ColorTest::All));
+    rig.set_enabled(GPU, false);
+    assert_eq!(testing(), None, "turning it off ends the test");
+}
+
+#[test]
+fn switching_profiles_changes_lighting_and_devices() {
+    let rig = Rig::new("profiles");
+    let name = |name: &str| name.to_string();
+    let off = |id: &str| device(&rig.status(), id).state == DeviceState::Off;
+    rig.lighting(LightingChange { brightness: Some(0.5), ..effect("static") });
+    rig.enable(GPU);
+    rig.enable(MOUSE);
+    rig.ok(Request::AddProfile { name: name("Night") });
+    let status = rig.status();
+    assert_eq!(
+        (status.profile, status.profiles),
+        (name("Night"), vec![name("Default"), name("Night")])
+    );
+    rig.lighting(LightingChange { paused: Some(true), ..effect("rainbow") });
+    rig.set_enabled(GPU, false);
+    wait("the card to be given up", || rig.mock(GPU).record().finished.len() == 1);
+
+    rig.ok(Request::UseProfile { name: name("Default") });
+    let status = rig.until("the card", |s| device(s, GPU).state == DeviceState::Active);
+    assert_eq!(status.lighting.effect, "org.conjurergb.static");
+    assert_eq!(status.lighting.now().brightness, 0.5);
+    let brightest =
+        || rig.mock(MOUSE).record().last.iter().map(|c| c.r.max(c.g).max(c.b)).max().unwrap_or(0);
+    wait("half brightness", || brightest() == 128);
+
+    rig.ok(Request::UseProfile { name: name("Night") });
+    assert!(off(GPU) && !off(MOUSE));
+    assert_eq!(rig.status().lighting.effect, "org.conjurergb.rainbow");
+    assert!(!rig.engine.is_paused());
+    let gone = rig.engine.handle(Request::UseProfile { name: name("Gaming") });
+    assert!(matches!(gone, Response::Error { .. }));
+
+    // Both are still there after a restart.
+    rig.engine.stop(StopReason::Exit);
+    let rig = Rig::at(rig.paths.clone(), rig.backend.clone());
+    assert_eq!(rig.engine.profiles(), (vec![name("Default"), name("Night")], name("Night")));
+    rig.ok(Request::UseProfile { name: name("Default") });
+    rig.until("the card again", |s| device(s, GPU).state == DeviceState::Active);
+}
+
+#[test]
+fn a_profile_does_not_turn_on_what_was_never_confirmed() {
+    let rig = Rig::new("unconfirmed");
+    rig.enable(BOARD);
+    rig.ok(Request::AddProfile { name: "Night".into() });
+    rig.set_enabled(BOARD, false);
+    rig.ok(Request::ForgetDevice { device: BOARD.into() });
+    let opened = rig.mock(BOARD).record().opened;
+    rig.ok(Request::UseProfile { name: "Default".into() });
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(rig.mock(BOARD).record().opened, opened);
+    assert!(!device(&rig.status(), BOARD).prefs.enabled);
+}

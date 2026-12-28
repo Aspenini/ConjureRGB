@@ -1,10 +1,10 @@
-use super::{heading, lifecycle, muted, scroller, setting, slider};
-use crate::state::{State, apply_appearance};
+use super::{ask, heading, lifecycle, muted, scroller, setting, slider};
+use crate::state::{Naming, State, apply_appearance};
 use crate::theme::PAGE;
 use rgb_core::config::{Appearance, FPS, Settings};
 use rgb_core::{ExitKind, LogLevel};
 use rune::{El, col, row};
-use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
+use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch, TextField};
 
 pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
     let v = &s.status.settings;
@@ -128,6 +128,7 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .pr(4.0)
         .gap(32.0)
         .child(setting(k, "Appearance", None, look.build(k)))
+        .child(profiles(s, k))
         .child(running)
         .child(behavior)
         .child(help);
@@ -136,4 +137,110 @@ pub fn view(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         .grow(1.0)
         .px(PAGE)
         .pt(12.0)
+}
+
+fn profiles(s: &State, k: &Kit) -> El {
+    let button = |label: &str, key: String, f: Box<dyn Fn(&mut State)>| {
+        Button::new(label)
+            .variant(ButtonVariant::GhostMuted)
+            .disabled(!s.is_connected())
+            .on_press(move |s: &mut State| f(s))
+            .build(k)
+            .key(key)
+    };
+    let naming = |rename: bool| s.naming.as_ref().filter(|n| n.rename == rename);
+    let rows = s.status.profiles.iter().map(|name| {
+        if *name == s.status.profile {
+            if let Some(n) = naming(true) {
+                return name_field(k, n, "Rename");
+            }
+            let rename = button("Rename", "rename-profile".into(), Box::new(|s| s.ask_name(true)));
+            return setting(k, name, Some("In use"), rename);
+        }
+        let (used, deleted) = (name.clone(), name.clone());
+        let choices = row()
+            .gap(4.0)
+            .child(button(
+                "Delete",
+                format!("delete-profile-{name}"),
+                Box::new(move |s| s.deleting_profile = Some(deleted.clone())),
+            ))
+            .child(button(
+                "Use",
+                format!("use-profile-{name}"),
+                Box::new(move |s| s.use_profile(&used)),
+            ));
+        setting(k, name, None, choices)
+    });
+    let add = match naming(false) {
+        Some(n) => name_field(k, n, "Create"),
+        None => row().child(
+            Button::new("New profile")
+                .disabled(!s.is_connected())
+                .on_press(|s: &mut State| s.ask_name(false))
+                .build(k)
+                .key("new-profile"),
+        ),
+    };
+    col()
+        .w_full()
+        .gap(14.0)
+        .child(heading(k, "Profiles"))
+        .child(muted(
+            k,
+            "A profile holds the effects with their colors, speed and brightness, and which \
+             devices are on and how bright. Changes go into the one in use. A new profile starts \
+             as a copy of it.",
+        ))
+        .children(rows)
+        .child(add)
+}
+
+fn name_field(k: &Kit, naming: &Naming, action: &str) -> El {
+    let field = TextField::new("Profile name", &naming.text)
+        .hide_label()
+        .placeholder("Name, such as Night")
+        .on_edit(|s: &mut State| match &mut s.naming {
+            Some(naming) => &mut naming.text,
+            // The field is only shown while a name is being typed.
+            None => unreachable!("no name is being typed"),
+        })
+        .on_submit(|s: &mut State, _| s.save_name())
+        .build(k);
+    let empty = naming.text.text.trim().is_empty();
+    row()
+        .key("profile-name")
+        .w_full()
+        .gap(8.0)
+        .center_y()
+        .child(col().grow(1.0).shrink().child(field))
+        .child(
+            Button::new("Cancel")
+                .variant(ButtonVariant::Ghost)
+                .on_press(|s: &mut State| s.naming = None)
+                .build(k),
+        )
+        .child(
+            Button::new(action)
+                .variant(ButtonVariant::Contrast)
+                .disabled(empty)
+                .on_press(State::save_name)
+                .build(k)
+                .key("save-profile"),
+        )
+}
+
+pub fn confirm_delete(s: &State, k: &Kit, layer: &mut Vec<El>) {
+    let name = s.deleting_profile.as_deref().unwrap_or("");
+    ask(
+        k,
+        layer,
+        "confirm-delete-profile",
+        s.deleting_profile.is_some(),
+        &format!("Delete the profile {name}?"),
+        "Its effect settings and its choice of devices are removed from this PC.".into(),
+        ("Delete", ButtonVariant::Danger),
+        |s| s.deleting_profile = None,
+        State::delete_profile,
+    );
 }

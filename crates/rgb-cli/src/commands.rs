@@ -16,7 +16,14 @@ ConjureRGB command line
       --accept-experimental             Confirm a driver not yet proven on that hardware
   conjure disable <device>            Give a device up
   conjure identify <device>           Flash an enabled device
+  conjure test <device> [color | off] Show plain red, green, blue and amber, or only one of them
   conjure rescan                      Look for devices again
+
+  conjure profiles                    Saved setups; changes go into the one in use
+  conjure profile <name>              Use another profile
+  conjure profile add <name>          Start a new one from the current setup
+  conjure profile rename <name>       Rename the one in use
+  conjure profile delete <name>
 
   conjure effects                     Effects and their parameters
   conjure apply <effect | file.rexf>  Play an effect; a file is imported first
@@ -109,6 +116,52 @@ pub fn run(arguments: &[String]) -> Result<(), String> {
             let device = find_device(&mut client, device)?.info;
             send(&mut client, Request::Identify { device: device.id })?;
             println!("{} is flashing.", device.name);
+        }
+        ["test", device, rest @ ..] if rest.len() < 2 => {
+            let mut client = connect(&paths)?;
+            let device = find_device(&mut client, device)?.info;
+            let test = match rest.first() {
+                None => Some(ColorTest::All),
+                Some(&"off") => None,
+                Some(name) => {
+                    let color =
+                        TestColor::ALL.into_iter().find(|c| c.label().eq_ignore_ascii_case(name));
+                    Some(ColorTest::Only(color.ok_or("use red, green, blue, amber or off")?))
+                }
+            };
+            send(&mut client, Request::TestColors { device: device.id, test })?;
+            match test {
+                None => println!("{} shows the effect again.", device.name),
+                Some(ColorTest::Only(c)) => {
+                    println!("{} shows only {}.", device.name, c.label().to_lowercase());
+                }
+                Some(ColorTest::All) => {
+                    println!("{} shows red, green, blue, then amber.", device.name);
+                }
+            }
+        }
+        ["profiles"] => {
+            let status = status(&mut connect(&paths)?)?;
+            for name in &status.profiles {
+                println!("{} {name}", if *name == status.profile { "*" } else { " " });
+            }
+        }
+        ["profile", rest @ ..] if matches!(rest.len(), 1 | 2) => {
+            let name = rest[rest.len() - 1].to_string();
+            let request = match rest[..rest.len() - 1] {
+                [] => Request::UseProfile { name },
+                ["add"] => Request::AddProfile { name },
+                ["rename"] => Request::RenameProfile { name },
+                ["delete"] => Request::DeleteProfile { name },
+                _ => {
+                    return Err(
+                        "use add, rename or delete, and put names with spaces in quotes".into()
+                    );
+                }
+            };
+            let mut client = connect(&paths)?;
+            send(&mut client, request)?;
+            println!("In use: {}", status(&mut client)?.profile);
         }
         ["rescan"] => {
             let mut client = connect(&paths)?;
@@ -418,6 +471,7 @@ fn print_status(s: &Status) {
     let l = &s.lighting;
     let active = s.devices.iter().filter(|d| d.state == DeviceState::Active).count();
     println!("Engine {} is running", s.version);
+    println!("Profile     {}", s.profile);
     println!("Effect      {}{}", l.effect, if l.paused { " (paused)" } else { "" });
     let now = l.now();
     println!("Speed       {}x{}", now.speed, if now.reverse { ", reversed" } else { "" });
@@ -446,7 +500,7 @@ fn print_devices(s: &Status) {
             DeviceState::Unsupported => "not supported".into(),
             DeviceState::Failed { message } => format!("failed: {message}"),
         };
-        let leds: usize = d.info.zones.iter().map(|z| z.leds.len()).sum();
+        let leds: usize = d.info.zones.iter().map(|z| d.prefs.leds(z)).sum();
         println!("{}. {} {} - {state}", i + 1, d.info.manufacturer, d.info.name);
         println!(
             "   {}, {}, {}",
