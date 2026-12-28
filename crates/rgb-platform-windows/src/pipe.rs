@@ -139,7 +139,10 @@ impl Server {
         };
         if unsafe { ConnectNamedPipe(handle.as_raw_handle(), null_mut()) } == 0 {
             let error = io::Error::last_os_error();
-            if error.raw_os_error() != Some(ERROR_PIPE_CONNECTED as i32) {
+            // The client was faster, and with the second one has already left again. Reading then
+            // finds the end, as with any client that leaves.
+            let early = [ERROR_PIPE_CONNECTED, ERROR_NO_DATA].map(|e| Some(e as i32));
+            if !early.contains(&error.raw_os_error()) {
                 return Err(error);
             }
         }
@@ -212,6 +215,20 @@ fn owner(file: &File) -> io::Result<String> {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// As `conjure start` does, which only wants to know that the engine is there.
+    #[test]
+    fn a_client_that_leaves_at_once_does_not_close_the_pipe() {
+        let paths = Paths {
+            config: "".into(),
+            data: "".into(),
+            instance: Some(format!("test-hasty-{}", std::process::id())),
+        };
+        let Ok(mut server) = Server::bind(&paths) else { panic!("cannot bind") };
+        drop(connect(&paths).unwrap());
+        let _ = server.accept();
+        assert!(connect(&paths).is_ok());
+    }
 
     #[test]
     fn one_server_and_many_clients() {
