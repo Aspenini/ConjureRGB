@@ -36,8 +36,9 @@ pub(crate) struct Binding {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
-    /// The readings that give the parameter's lowest and highest value, and those.
-    Number { from: f64, to: f64, min: f64, max: f64 },
+    /// The readings that give the parameter's lowest and highest value, and those. `gain` makes it
+    /// get there sooner or later.
+    Number { from: f64, to: f64, gain: f64, min: f64, max: f64 },
     /// As many colors as the parameter takes.
     Colors { least: usize, most: usize },
 }
@@ -89,6 +90,12 @@ pub(crate) fn bindings(document: &Document, values: &Values) -> Vec<Binding> {
         let chosen = end["param"].as_str().and_then(number);
         end.as_f64().or(chosen).unwrap_or(default)
     };
+    let gain = |id: &str| {
+        let gain = &entry(id)["gain"];
+        let chosen = gain["param"].as_str().and_then(number);
+        let scaled = chosen.map(|v| v * gain["scale"].as_f64().unwrap_or(1.0));
+        gain.as_f64().or(scaled).unwrap_or(1.0).max(0.0)
+    };
     let wanted = |id: &str| {
         let when = &entry(id)["when"];
         when.is_null()
@@ -105,7 +112,7 @@ pub(crate) fn bindings(document: &Document, values: &Values) -> Vec<Binding> {
             let result = match (&parameter(id)?.kind, input.range()) {
                 (ParameterKind::Number { min, max, .. }, Some((from, to))) => {
                     let (from, to) = (bound(id, "from", from), bound(id, "to", to));
-                    Kind::Number { from, to, min: *min, max: *max }
+                    Kind::Number { from, to, gain: gain(id), min: *min, max: *max }
                 }
                 (ParameterKind::Palette { min_stops, max_stops, .. }, None) => Kind::Colors {
                     least: min_stops.unwrap_or(1),
@@ -195,10 +202,10 @@ impl Binding {
     /// The parameter's value for a reading, or `None` while there is none.
     pub fn value(&self, live: &Live) -> Option<Value> {
         match self.result {
-            Kind::Number { from, to, .. } => {
+            Kind::Number { from, to, gain, .. } => {
                 let reading = self.input.number(live)?;
                 self.at(if to > from {
-                    (reading - from) / (to - from)
+                    (reading - from) / (to - from) * gain
                 } else {
                     f64::from(u8::from(reading >= from))
                 })
@@ -265,6 +272,30 @@ mod tests {
         assert_eq!(seen(&mut meter, &half, 0.0), 0, "it grows from the middle");
         assert!(seen(&mut meter, &loud, 0.0) > 200);
         assert!(meter.moves_after(1e9));
+    }
+
+    #[test]
+    fn music_reacts_as_strongly_as_chosen() {
+        let document = effect("Music");
+        let some = Live { level: 0.3, bass: 0.2, pitch: 0.5, ..Default::default() };
+        let show = |percent: f64, live: &Live| {
+            let values = Values::from([("sensitivity".to_string(), Value::Number(percent))]);
+            seen(&mut Player::new(&document, &values, false).unwrap(), live, 0.5)
+        };
+        let (weak, normal, strong) = (show(20.0, &some), show(100.0, &some), show(300.0, &some));
+        assert!(weak < normal && normal < strong, "{weak} {normal} {strong}");
+        assert_eq!(
+            normal,
+            seen(&mut Player::new(&document, &Values::new(), false).unwrap(), &some, 0.5)
+        );
+        let silence = Live::default();
+        assert_eq!(show(20.0, &silence), show(300.0, &silence), "silence stays silence");
+        // Only how loud it is, not how high.
+        let bindings =
+            bindings(&document, &Values::from([("sensitivity".into(), Value::Number(300.0))]));
+        let value = |id: &str| bindings.iter().find(|b| b.parameter == id).unwrap().value(&some);
+        assert_eq!(value("pitch"), Some(Value::Number(0.5)));
+        assert_eq!(value("level"), Some(Value::Number(922.0 / 1024.0)));
     }
 
     #[test]

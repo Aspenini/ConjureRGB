@@ -385,11 +385,11 @@ fn parameter(s: &State, k: &Kit, p: &rexf::Parameter) -> El {
     let control = match (&p.kind, value) {
         (ParameterKind::Number { min, max, step, unit, .. }, Value::Number(v)) => {
             let fine = step.unwrap_or((max - min) / 100.0);
-            let shown = format!(
-                "{}{}",
-                trim(v),
-                unit.as_deref().map(|u| format!(" {u}")).unwrap_or_default()
-            );
+            let shown = match unit.as_deref() {
+                None => trim(v),
+                Some("%") => format!("{}%", trim(v)),
+                Some(unit) => format!("{} {unit}", trim(v)),
+            };
             let control = Slider::new(format!("p-{id}"), v as f32)
                 .range(*min as f32..=*max as f32)
                 .step(fine as f32)

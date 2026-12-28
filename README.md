@@ -57,6 +57,8 @@ icon in the notification area.
   and the lights follow every change, and changes are kept as they are made. Built-in effects stay as
   they are.
 - *Screen* shows the colors of the main screen, from left to right or as one color.
+- **Sensitivity**, for *Music*, is how strongly the lights react. Raise it if quiet parts do too little,
+  and lower it if the lights are always bright. The volume does not matter, as it is evened out first.
 - *Music* can take its colors from the cover of what is playing, under **Colors from**. That needs a player
   that shares its covers with Windows; without a cover the chosen colors are used.
 - **Test colors**, on a device that is on, shows plain red, green, blue and amber. It helps to set

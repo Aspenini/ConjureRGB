@@ -30,6 +30,7 @@ This text is available under [CC-BY-4.0](https://creativecommons.org/licenses/by
 | --- | --- | --- |
 | `input` | required | What to follow, see below |
 | `from`, `to` | see below | The readings that give the parameter's `min` and `max`: a number, or `{ "param": id }` for the value of another `number` parameter. Numbers only |
+| `gain` | 1 | How many times as strongly to react: a number, or `{ "param": id, "scale": number }` for the value of another `number` parameter times `scale`, which is 1 if left out. Not below 0. Numbers only |
 | `when` | always | Follow only while the parameter `param` has the value `is`: the `id` of an option, `true` or `false`, or a number |
 
 | `input` | Reading | `from`, `to` |
@@ -55,7 +56,7 @@ over then cannot be seen. How a host finds pitch and beats is up to it.
 
 ## Value
 
-For a number, with `s = clamp((reading - from) / (to - from), 0, 1)`, the value is `min + (max - min) * s`. If `to` is
+For a number, with `s = clamp((reading - from) / (to - from) * gain, 0, 1)`, the value is `min + (max - min) * s`. If `to` is
 not above `from`, `s` is 1 when the reading is at least `from`, and 0 otherwise.
 
 The parameter keeps its default while there is no reading, and when the entry names an unknown input or
