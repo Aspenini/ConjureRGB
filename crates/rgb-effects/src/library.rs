@@ -12,6 +12,7 @@ const BUILT_IN: &[&str] = &[
     include_str!("../../../assets/effects/gradient.rexf"),
     include_str!("../../../assets/effects/wave.rexf"),
     include_str!("../../../assets/effects/sequence.rexf"),
+    include_str!("../../../assets/effects/image.rexf"),
     include_str!("../../../assets/effects/ember.rexf"),
     include_str!("../../../assets/effects/aurora.rexf"),
     include_str!("../../../assets/effects/ocean.rexf"),

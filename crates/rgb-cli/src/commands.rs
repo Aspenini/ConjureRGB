@@ -2,8 +2,9 @@ use rexf::{ParameterKind, Value};
 use rgb_core::Paths;
 use rgb_core::ipc::*;
 use rgb_core::*;
-use rgb_platform_windows::{Client, start_engine};
+use rgb_platform_windows::{Client, picture, start_engine};
 use std::io::ErrorKind;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 const HELP: &str = "\
@@ -40,6 +41,7 @@ ConjureRGB command line
 Add --json to status, devices or effects for machine-readable output.
 Devices can be named by number, id, or part of their name. Palettes are colors separated by
 commas: conjure set colors '#ff0080,#00d0ff'
+or the main colors of a picture: conjure set colors photo.jpg
 ";
 
 pub fn run(arguments: &[String]) -> Result<(), String> {
@@ -444,6 +446,17 @@ fn parse_value(kind: &ParameterKind, text: &str) -> Result<Value, String> {
             Value::Text(text.into())
         }
         ParameterKind::Color { .. } => Value::Text(color(text)?.to_string()),
+        ParameterKind::Palette { min_stops, max_stops, .. }
+            if picture::is_picture(Path::new(text)) =>
+        {
+            let pixels = picture::read(Path::new(text)).map_err(|e| format!("{text}: {e}"))?;
+            let (least, most) = (min_stops.unwrap_or(1), max_stops.unwrap_or(usize::MAX));
+            let colors = rgb_effects::main_colors(&pixels, least, most);
+            if colors.is_empty() {
+                return Err(format!("{text}: all of it is transparent"));
+            }
+            Value::Stops(colors.into_iter().map(rexf::Stop::from).collect())
+        }
         ParameterKind::Palette { .. } => {
             let stops =
                 text.split(',').map(|c| color(c).map(|color| rexf::Stop { color, at: None }));

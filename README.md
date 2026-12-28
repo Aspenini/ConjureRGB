@@ -43,6 +43,9 @@ icon in the notification area.
 - Closing the window leaves the lights running, unless you turn that off under **Settings**.
 - **Profiles**, under **Settings**, are whole setups: the effects with their colors, speed and brightness, and
   which devices are on. Changes go into the one in use. Switch in the window or from the icon.
+- **From a picture**, beside an effect's colors, takes the main ones of a picture. You can also drop one
+  on the window. The colors are made stronger, as pale ones look white on lights, and the picture itself
+  is not kept. *Image* is an effect made for this.
 - **Test colors**, on a device that is on, shows plain red, green, blue and amber. It helps to set
   that device's gamma, and to tell a wrong color from a wrong effect.
 - `conjure.exe` does the same from a terminal: `conjure devices`, `conjure enable 2`,

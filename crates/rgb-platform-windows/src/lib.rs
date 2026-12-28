@@ -7,6 +7,7 @@ pub mod apps;
 mod client;
 mod com;
 mod nvml;
+pub mod picture;
 pub mod pipe;
 mod power;
 pub mod sensors;

@@ -108,6 +108,35 @@ fn a_color_can_be_picked_added_and_removed() {
 }
 
 #[test]
+fn a_picture_gives_an_effect_its_colors() {
+    let mut window = open(Page::Lighting);
+    assert!(is_shown(&window, "from-picture"));
+    let colors = |hex: [&str; 2]| hex.map(|c| c.parse::<rexf::Color>().unwrap()).to_vec();
+    let hear = |window: &mut Window, effect: &str, colors| {
+        let (effect, parameter) = (effect.into(), "colors".into());
+        let news = News::Picture { effect, parameter, colors };
+        window.state.hear(news, &mut Tx::default());
+        settle(window);
+    };
+    let shown = |w: &Window| -> Vec<String> {
+        w.state.stops("colors").iter().map(|s| s.color.to_string()).collect()
+    };
+    hear(&mut window, "org.conjurergb.neon-shift", Ok(colors(["#ff0000", "#0000ff"])));
+    assert_eq!(shown(&window), ["#ff0000", "#0000ff"]);
+    hear(&mut window, "org.conjurergb.wave", Ok(colors(["#00ff00", "#ffff00"])));
+    assert_eq!(shown(&window), ["#ff0000", "#0000ff"], "it was for another effect");
+    hear(&mut window, "org.conjurergb.neon-shift", Err("it is gone".into()));
+    assert_eq!(shown(&window), ["#ff0000", "#0000ff"]);
+    assert!(window.state.notice.as_ref().is_some_and(|n| n.bad && n.text.contains("it is gone")));
+
+    // An effect with a single color has no list to fill.
+    click(&mut window, "org.conjurergb.breathing");
+    assert!(!is_shown(&window, "from-picture"));
+    window.state.use_picture(std::path::Path::new("any.png"), None);
+    assert_eq!(window.state.status.lighting.effect, "org.conjurergb.image");
+}
+
+#[test]
 fn an_experimental_driver_starts_only_after_a_yes() {
     let mut window = open(Page::Devices);
     let on = |w: &Window, id: &str| w.state.device(id).unwrap().prefs.enabled;

@@ -1,0 +1,71 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Image",
+    "id": "org.conjurergb.image",
+    "description": "Slowly blends the main colors of a picture you pick.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "calm",
+      "motion"
+    ]
+  },
+  "duration": 20,
+  "parameters": [
+    {
+      "id": "colors",
+      "label": "Colors",
+      "type": "palette",
+      "minStops": 2,
+      "maxStops": 12,
+      "default": [
+        "#ff4a00",
+        "#ff0060",
+        "#7a00ff",
+        "#0060ff"
+      ]
+    },
+    {
+      "id": "spread",
+      "label": "Spread",
+      "type": "number",
+      "min": 0,
+      "max": 2,
+      "default": 0.6,
+      "step": 0.1
+    }
+  ],
+  "layers": [
+    {
+      "type": "gradient",
+      "palette": {
+        "stops": {
+          "param": "colors"
+        },
+        "interpolation": "oklab"
+      },
+      "angle": 20,
+      "frequency": {
+        "param": "spread"
+      },
+      "phase": {
+        "keyframes": [
+          {
+            "at": 0,
+            "value": 0
+          },
+          {
+            "at": 1,
+            "value": 1
+          }
+        ]
+      }
+    }
+  ]
+}

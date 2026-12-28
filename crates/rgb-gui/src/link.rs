@@ -4,8 +4,10 @@
 use crate::state::State;
 use rgb_core::ipc::{EffectEntry, Request, Response, Status};
 use rgb_core::{Paths, SoundApp};
-use rgb_platform_windows::{Client, start_engine};
+use rgb_effects::main_colors;
+use rgb_platform_windows::{Client, picture, start_engine};
 use rune::AppHandle;
+use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -24,31 +26,63 @@ pub enum Message {
 }
 
 #[derive(Clone)]
-pub struct Link(Sender<Message>);
+pub struct Link {
+    worker: Sender<Message>,
+    app: AppHandle<State>,
+}
 
 /// What the engine said, for [`State::hear`].
 pub enum News {
-    Status { status: Box<Status>, seen: u64 },
+    Status {
+        status: Box<Status>,
+        seen: u64,
+    },
     Effects(Vec<EffectEntry>),
-    Imported { warnings: Vec<String> },
+    Imported {
+        warnings: Vec<String>,
+    },
     Report(String),
     SoundApps(Vec<SoundApp>),
+    /// The main colors of a picture, for a palette of an effect.
+    Picture {
+        effect: String,
+        parameter: String,
+        colors: Result<Vec<rexf::Color>, String>,
+    },
     Problem(String),
     Lost(String),
 }
 
 impl Link {
     pub fn start(app: AppHandle<State>) -> Self {
-        let (sender, inbox) = channel();
+        let (worker, inbox) = channel();
+        let handle = app.clone();
         let _ = std::thread::Builder::new()
             .name("engine link".into())
             .stack_size(512 * 1024)
             .spawn(move || Worker { app, seen: 0, effects: None, live: false }.run(&inbox));
-        Link(sender)
+        Link { worker, app: handle }
     }
 
     pub fn send(&self, message: Message) {
-        let _ = self.0.send(message);
+        let _ = self.worker.send(message);
+    }
+
+    /// Finds between `least` and `most` colors in a picture, on a thread of its own, as a large
+    /// one takes a while.
+    pub fn read_picture(
+        &self,
+        path: PathBuf,
+        effect: String,
+        parameter: String,
+        (least, most): (usize, usize),
+    ) {
+        let app = self.app.clone();
+        std::thread::spawn(move || {
+            let colors = picture::read(&path).map(|p| main_colors(&p, least, most));
+            let news = News::Picture { effect, parameter, colors };
+            app.update_if(move |s, tx| s.hear(news, tx));
+        });
     }
 
     /// Delivers everything sent so far, then `last`. Bounded, as the window is waiting to close.

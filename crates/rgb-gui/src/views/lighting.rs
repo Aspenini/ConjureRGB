@@ -6,6 +6,7 @@ use crate::theme::{PAGE, stage};
 use rexf::{ParameterKind, Value};
 use rgb_core::ipc::{EffectEntry, LightingChange};
 use rgb_core::{Listen, Sense};
+use rgb_platform_windows::picture::{EXTENSIONS, is_picture};
 use rune::{Color, Cx, El, FileDialogOptions, Tx, col, el, row, text};
 use rune_kit::{Button, ButtonVariant, Kit, SegmentedControl, Slider, Switch};
 
@@ -28,14 +29,20 @@ pub fn view(s: &State, cx: &Cx<State>, k: &Kit, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         .px(PAGE)
         .gap(20.0)
-        .accepts_files(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("rexf")))
+        .accepts_files(|p| is_effect(p) || is_picture(p))
         .on_drop_files(|s: &mut State, files, tx| {
-            files.iter().for_each(|f| s.import(f, tx));
+            for file in files {
+                if is_effect(file) { s.import(file, tx) } else { s.use_picture(file, None) }
+            }
         })
         .on_drop_hover(|s: &mut State, over, _| s.dropping = over)
         .child(lights(s, k))
         .child(now_playing(s, k))
         .child(lower)
+}
+
+fn is_effect(path: &std::path::Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case(rexf::EXTENSION))
 }
 
 /// The preview: a field of lamps over their own glow.
@@ -60,7 +67,11 @@ fn lights(s: &State, k: &Kit) -> El {
                 .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .center()
                 .fill(stage().alpha(0.8))
-                .child(text("Drop to import this effect").font(strong(k, 16.0)).color(Color::WHITE))
+                .child(
+                    text("Drop an effect to import it, or a picture to use its colors")
+                        .font(strong(k, 16.0))
+                        .color(Color::WHITE),
+                )
         }))
 }
 
@@ -121,6 +132,19 @@ fn import(_: &mut State, tx: &mut Tx) {
     };
     tx.open_file(options, |s: &mut State, answer, tx| match answer {
         Ok(Some(path)) => s.import(&path, tx),
+        Ok(None) => {}
+        Err(e) => s.say(format!("The file dialog did not open: {e}"), true, tx),
+    });
+}
+
+fn pick_picture(parameter: String, tx: &mut Tx) {
+    let options = FileDialogOptions {
+        title: "Use the colors of a picture".into(),
+        filters: vec![("Pictures".into(), EXTENSIONS.map(String::from).to_vec())],
+        ..Default::default()
+    };
+    tx.open_file(options, move |s: &mut State, answer, tx| match answer {
+        Ok(Some(path)) => s.use_picture(&path, Some(&parameter)),
         Ok(None) => {}
         Err(e) => s.say(format!("The file dialog did not open: {e}"), true, tx),
     });
@@ -411,10 +435,25 @@ fn palette(s: &State, k: &Kit, p: &rexf::Parameter, min: usize, max: usize) -> E
     });
     let editor = picker(s, k, |t| matches!(t, ColorTarget::Parameter(id, _) if *id == p.id))
         .map(|e| row().pt(10.0).gap(20.0).child(e).children(tools));
+    let from_picture = (max > 1).then(|| {
+        let id = p.id.clone();
+        Button::new("From a picture")
+            .variant(ButtonVariant::GhostMuted)
+            .on_press(move |_: &mut State, tx: &mut Tx| pick_picture(id.clone(), tx))
+            .build(k)
+            .key("from-picture")
+    });
+    let title = row()
+        .w_full()
+        .h(24.0)
+        .center_y()
+        .justify_between()
+        .child(text(p.label().to_string()).font(k.ty.ui).color(k.c.text_base))
+        .children(from_picture);
     col()
         .w_full()
         .gap(10.0)
-        .child(text(p.label().to_string()).font(k.ty.ui).color(k.c.text_base))
+        .child(title)
         .child(row().flex_wrap().gap(10.0).children(dots))
         .children(editor)
 }

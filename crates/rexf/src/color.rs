@@ -108,7 +108,8 @@ pub enum InterpolationSpace {
 }
 
 impl InterpolationSpace {
-    pub(crate) fn encode(self, c: Color) -> Color {
+    /// A colour in this space, its components in `r`, `g` and `b`.
+    pub fn encode(self, c: Color) -> Color {
         match self {
             InterpolationSpace::Srgb => c,
             InterpolationSpace::LinearSrgb => {
@@ -129,7 +130,8 @@ impl InterpolationSpace {
         }
     }
 
-    pub(crate) fn decode(self, c: Color) -> Color {
+    /// The sRGB colour of one in this space, as near as sRGB comes to it.
+    pub fn decode(self, c: Color) -> Color {
         let clamp = |v: f64| v.clamp(0.0, 1.0);
         match self {
             InterpolationSpace::Srgb => c,

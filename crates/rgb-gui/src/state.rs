@@ -15,6 +15,9 @@ use rune_kit::Hsv;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
+/// The effect for the colors of a picture.
+const IMAGE: &str = "org.conjurergb.image";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Page {
     #[default]
@@ -208,6 +211,9 @@ impl State {
             }
             News::SoundApps(apps) => {
                 self.sound_apps = apps;
+            }
+            News::Picture { effect, parameter, colors } => {
+                return self.take_picture(&effect, &parameter, colors, tx);
             }
             News::Report(report) => {
                 tx.copy(report);
@@ -418,6 +424,57 @@ impl State {
             self.set_stops(id, stops);
             self.edit_color(ColorTarget::Parameter(id.into(), to));
         }
+    }
+
+    /// The current effect's list of colors that a picture can fill, and how many it takes. The
+    /// first one, unless `wanted` names another.
+    fn palette_for_picture(&self, wanted: Option<&str>) -> Option<(String, (usize, usize))> {
+        self.current()?.document.parameters.iter().find_map(|p| match &p.kind {
+            rexf::ParameterKind::Palette { min_stops, max_stops, .. }
+                if max_stops.is_none_or(|m| m > 1) && wanted.is_none_or(|w| p.id == w) =>
+            {
+                Some((p.id.clone(), (min_stops.unwrap_or(1), max_stops.unwrap_or(usize::MAX))))
+            }
+            _ => None,
+        })
+    }
+
+    /// Takes the colors for a parameter of the current effect from a picture. Without one, for the
+    /// first that lists colors; an effect that has none gives way to Image.
+    pub fn use_picture(&mut self, path: &std::path::Path, parameter: Option<&str>) {
+        if self.palette_for_picture(parameter).is_none() && self.effect(IMAGE).is_some() {
+            self.change(LightingChange { effect: Some(IMAGE.into()), ..Default::default() });
+        }
+        if let (Some((parameter, count)), Some(link)) =
+            (self.palette_for_picture(parameter), &self.link)
+        {
+            let effect = self.status.lighting.effect.clone();
+            link.read_picture(path.into(), effect, parameter, count);
+        }
+    }
+
+    /// Whether the picture was for the effect that is still playing.
+    fn take_picture(
+        &mut self,
+        effect: &str,
+        parameter: &str,
+        colors: Result<Vec<rexf::Color>, String>,
+        tx: &mut Tx,
+    ) -> bool {
+        if self.status.lighting.effect != effect {
+            return false;
+        }
+        match colors {
+            Ok(colors) if colors.is_empty() => {
+                self.say("All of this picture is transparent", true, tx);
+            }
+            Ok(colors) => {
+                self.color = None;
+                self.set_stops(parameter, colors.into_iter().map(rexf::Stop::from).collect());
+            }
+            Err(e) => self.say(format!("This picture was not read: {e}"), true, tx),
+        }
+        true
     }
 
     // Colours

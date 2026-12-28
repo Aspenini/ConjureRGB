@@ -157,6 +157,7 @@ version = "0.1.0"
 dependencies = [
  "rexf",
  "rgb-core",
+ "rgb-effects",
  "rgb-platform-windows",
  "serde",
  "serde_json",
