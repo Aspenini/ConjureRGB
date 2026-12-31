@@ -18,6 +18,11 @@ pub enum Protocol {
     MsiBlackwell,
     /// The logo and ARGB headers behind ASUS's controller 0B05:1CD2.
     AsusNeo,
+    /// The ARGB headers behind ASUS's documented Aura controllers.
+    AsusAura,
+    /// iBUYPOWER's Chimera KM10 set.
+    ChimeraKeyboard,
+    ChimeraMouse,
     None,
 }
 
@@ -27,13 +32,15 @@ impl Protocol {
             Protocol::LogitechColorLeds => "logitech-color-leds",
             Protocol::MsiBlackwell => "msi-blackwell",
             Protocol::AsusNeo => "asus-neo",
+            Protocol::AsusAura => "asus-aura",
+            Protocol::ChimeraKeyboard | Protocol::ChimeraMouse => "ibuypower-chimera",
             Protocol::None => "",
         }
     }
 }
 
-/// The single HID collection a driver talks to. A device has several; matching all four parts
-/// means one physical device yields one entry.
+/// The single HID collection a driver talks to. A device has several; matching all parts means one
+/// physical device yields one entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HidMatch {
     pub vendor: u16,
@@ -41,6 +48,8 @@ pub struct HidMatch {
     pub interface: Option<u8>,
     pub usage_page: u16,
     pub usage: u16,
+    /// Length of its feature reports, where a device has several collections with the same usage.
+    pub feature: Option<u16>,
     /// Needed besides, where boards that differ share all of the above.
     pub only: Option<Only>,
 }
@@ -62,6 +71,8 @@ pub struct HidId {
     pub interface: Option<u8>,
     pub usage_page: u16,
     pub usage: u16,
+    /// Length of its feature reports in bytes, with the id. 0 if it has none.
+    pub feature: u16,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,8 +132,48 @@ const fn hid(vendor: u16, product: u16, interface: u8, usage_page: u16, usage: u
         interface: Some(interface),
         usage_page,
         usage,
+        feature: None,
         only: None,
     })
+}
+
+/// Half of a Chimera KM10 set. Its other collections of the same usage take shorter or longer
+/// reports, which are not for the lights.
+const fn chimera(
+    name: &'static str,
+    category: Category,
+    product: u16,
+    protocol: Protocol,
+    zones: fn() -> Vec<Zone>,
+) -> Entry {
+    Entry {
+        name,
+        manufacturer: "iBUYPOWER",
+        category,
+        matches: Match::Hid(HidMatch {
+            vendor: 0x3402,
+            product,
+            interface: Some(1),
+            usage_page: 0xff00,
+            usage: 0x0001,
+            feature: Some(33),
+            only: None,
+        }),
+        protocol,
+        status: Status::Experimental(
+            "Other lighting software describes the commands for this model, but nobody has confirmed \
+             this driver on a real one yet. Close HYTE Nexus first.",
+        ),
+        zones,
+        exit_actions: &[
+            ExitKind::Release,
+            ExitKind::TurnOff,
+            ExitKind::KeepLast,
+            ExitKind::StaticColor,
+        ],
+        max_fps: 30.0,
+        gamma: 1.0,
+    }
 }
 
 const fn msi(device: u16, subdevice: u16) -> Match {
@@ -160,14 +211,34 @@ fn two_zone_mouse() -> Vec<Zone> {
 }
 
 /// The controller cannot tell what is plugged into a header, so each starts without LEDs.
-fn asus_neo_zones() -> Vec<Zone> {
+fn asus_headers() -> Vec<Zone> {
     let header = |id, name| Zone { resizable_to: Some(120), ..Zone::strip(id, name, 0, 0.5) };
     vec![
-        Zone::new("logo", "Logo", vec![[0.5, 0.5]]),
         header("header-1", "ARGB header 1"),
         header("header-2", "ARGB header 2"),
         header("header-3", "ARGB header 3"),
     ]
+}
+
+fn asus_neo_zones() -> Vec<Zone> {
+    let mut zones = asus_headers();
+    zones.insert(0, Zone::new("logo", "Logo", vec![[0.5, 0.5]]));
+    zones
+}
+
+/// The lights go around the edge, clockwise from the right end of the bottom.
+fn chimera_keyboard_zones() -> Vec<Zone> {
+    let bottom = (1..=9).rev().map(|x| [x, 5]);
+    let left = (1..=4).rev().map(|y| [0, y]);
+    let top = (1..=7).map(|x| [x, 0]);
+    let right = [[8, 1], [9, 1], [10, 3], [10, 5]];
+    let cells = bottom.chain(left).chain(top).chain(right);
+    let leds = cells.map(|[x, y]| [x as f32 / 10.0, y as f32 / 5.0]).collect();
+    vec![Zone::new("edge", "Edge", leds)]
+}
+
+fn chimera_mouse_zones() -> Vec<Zone> {
+    vec![Zone::new("spine", "Spine", vec![[0.5, 0.0], [0.5, 0.5], [0.5, 1.0]])]
 }
 
 pub static REGISTRY: &[Entry] = &[
@@ -204,6 +275,7 @@ pub static REGISTRY: &[Entry] = &[
             interface: Some(1),
             usage_page: 0xff0a,
             usage: 0x0001,
+            feature: None,
             only: Some(Only { board: "ROG STRIX B850-F GAMING WIFI7 NEO", revision: 0x0100 }),
         }),
         protocol: Protocol::AsusNeo,
@@ -240,6 +312,45 @@ pub static REGISTRY: &[Entry] = &[
         max_fps: 0.0,
         gamma: 1.0,
     },
+    // This board has no lights of its own.
+    Entry {
+        name: "B860M MAX GAMING AX",
+        manufacturer: "ASUS",
+        category: Category::Motherboard,
+        matches: Match::Hid(HidMatch {
+            vendor: 0x0b05,
+            product: 0x19af,
+            interface: Some(2),
+            usage_page: 0xff72,
+            usage: 0x00a1,
+            feature: None,
+            only: Some(Only { board: "B860M MAX GAMING AX", revision: 0x0100 }),
+        }),
+        protocol: Protocol::AsusAura,
+        status: Status::Experimental(
+            "Other lighting software sends this controller the same commands, but nobody has \
+             confirmed this driver on a real board yet. Set the number of LEDs on each header after \
+             turning it on; until then nothing is lit.",
+        ),
+        zones: asus_headers,
+        exit_actions: &[ExitKind::TurnOff, ExitKind::KeepLast, ExitKind::StaticColor],
+        max_fps: 30.0,
+        gamma: 1.0,
+    },
+    chimera(
+        "Chimera KM10 Keyboard",
+        Category::Keyboard,
+        0x0305,
+        Protocol::ChimeraKeyboard,
+        chimera_keyboard_zones,
+    ),
+    chimera(
+        "Chimera KM10 Mouse",
+        Category::Mouse,
+        0x0201,
+        Protocol::ChimeraMouse,
+        chimera_mouse_zones,
+    ),
     Entry {
         name: "Sonix-based keyboard",
         manufacturer: "Unknown",
@@ -264,20 +375,28 @@ pub fn find_hid(id: HidId, board: &str) -> Option<&'static Entry> {
         matches!(e.matches, Match::Hid(m) if m.vendor == id.vendor && m.product == id.product
             && (m.interface.is_none() || m.interface == id.interface)
             && m.usage_page == id.usage_page && m.usage == id.usage
-            && m.only.is_none_or(|o| o.board == board && o.revision == id.revision))
+            && m.feature.is_none_or(|f| f == id.feature) && m.is_for(id, board))
     })
+}
+
+impl HidMatch {
+    /// Whether the board is the right one, if that matters.
+    fn is_for(&self, id: HidId, board: &str) -> bool {
+        self.only.is_none_or(|o| o.board == board && o.revision == id.revision)
+    }
 }
 
 pub fn find_pci(id: PciMatch) -> Option<&'static Entry> {
     REGISTRY.iter().find(|e| e.matches == Match::Pci(id))
 }
 
-/// Whether any entry, supported or not, is for this USB device. Generic backends use it to leave
-/// devices with a specific entry alone.
-pub fn knows_usb(vendor: u16, product: u16) -> bool {
-    REGISTRY
-        .iter()
-        .any(|e| matches!(e.matches, Match::Hid(m) if m.vendor == vendor && m.product == product))
+/// Whether any entry, supported or not, is for the USB device this collection belongs to. Generic
+/// backends use it to leave devices with a specific entry alone.
+pub fn knows_usb(id: HidId, board: &str) -> bool {
+    REGISTRY.iter().any(|e| {
+        matches!(e.matches, Match::Hid(m) if m.vendor == id.vendor && m.product == id.product
+            && m.is_for(id, board))
+    })
 }
 
 #[cfg(test)]
@@ -304,6 +423,7 @@ mod tests {
             interface: Some(1),
             usage_page: 0xff00,
             usage: 2,
+            feature: 0,
         };
         assert_eq!(find_hid(mouse, "").unwrap().name, "G502 HERO");
         let pointer = HidId { interface: Some(0), usage_page: 0x0001, ..mouse };
@@ -315,6 +435,48 @@ mod tests {
         assert!(find_pci(PciMatch { subvendor: 0x1043, ..gpu }).is_none(), "another maker's card");
     }
 
+    /// The vendor collections of the KM10 set, as a hardware report lists them.
+    #[test]
+    fn one_collection_of_each_chimera_device_is_for_the_lights() {
+        let collections = |product, revision, features: &[u16]| {
+            let id = |feature| HidId {
+                vendor: 0x3402,
+                product,
+                revision,
+                interface: Some(1),
+                usage_page: 0xff00,
+                usage: 1,
+                feature,
+            };
+            features.iter().filter_map(|f| find_hid(id(*f), "")).map(|e| e.name).collect::<Vec<_>>()
+        };
+        assert_eq!(collections(0x0305, 0x1101, &[6, 33]), ["Chimera KM10 Keyboard"]);
+        assert_eq!(collections(0x0201, 0x0100, &[520, 0, 6, 33]), ["Chimera KM10 Mouse"]);
+        assert_eq!(chimera_keyboard_zones()[0].leds.len(), 24);
+    }
+
+    #[test]
+    fn documented_aura_controller_is_driven_only_on_the_known_board() {
+        let id = HidId {
+            vendor: 0x0b05,
+            product: 0x19af,
+            revision: 0x0100,
+            interface: Some(2),
+            usage_page: 0xff72,
+            usage: 0xa1,
+            feature: 0,
+        };
+        let known = "B860M MAX GAMING AX";
+        assert_eq!(find_hid(id, known).unwrap().protocol, Protocol::AsusAura);
+        assert!(knows_usb(id, known));
+        for (id, board) in
+            [(id, "TUF GAMING B860M-PLUS WIFI"), (HidId { revision: 0x0200, ..id }, known)]
+        {
+            assert!(find_hid(id, board).is_none());
+            assert!(!knows_usb(id, board), "a LampArray there is still found");
+        }
+    }
+
     #[test]
     fn shared_aura_controller_is_driven_only_on_the_known_board() {
         let id = HidId {
@@ -324,6 +486,7 @@ mod tests {
             interface: Some(1),
             usage_page: 0xff0a,
             usage: 1,
+            feature: 0,
         };
         let known = "ROG STRIX B850-F GAMING WIFI7 NEO";
         let e = find_hid(id, known).unwrap();

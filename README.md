@@ -16,6 +16,8 @@ NVIDIA card's temperature, and *CPU Power* what the processor uses. Any effect c
 | MSI GeForce RTX 5070, 5070 Ti and 5080 Gaming Trio | Experimental |
 | Other devices that follow the HID LampArray standard (Windows Dynamic Lighting) | Experimental |
 | Logo and ARGB headers of the ASUS ROG Strix B850-F Gaming WiFi7 Neo | Experimental |
+| ARGB headers of the ASUS B860M MAX GAMING AX | Experimental |
+| iBUYPOWER Chimera KM10 keyboard and mouse | Experimental |
 | Other ASUS boards with the Aura controller `0B05:1CD2` | Recognized, not supported |
 | Keyboards with the Sonix controller `0C45:652F` | Recognized, not supported |
 

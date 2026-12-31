@@ -478,6 +478,7 @@ mod tests {
             interface: Some(1),
             usage_page,
             usage,
+            feature: 0,
         };
         assert_eq!(family(id(0x046d, 0xc33f, 0xff43, 0x0602), 20, 20), Some(Family::Logitech));
         assert_eq!(family(id(0x0b05, 0x19af, 0xff72, 0xa1), 65, 65), Some(Family::Aura));

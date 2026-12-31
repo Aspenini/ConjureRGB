@@ -2,6 +2,7 @@
 
 use crate::Reports;
 use crate::asus_neo;
+use crate::chimera;
 use crate::lamp_array::{Attributes, Lamps, USAGE_PAGE};
 use rgb_core::hardware::{Direction, Field};
 use rgb_core::{DeviceError, Rgb};
@@ -176,6 +177,7 @@ fn inspect(path: Vec<u16>) -> Option<Interface> {
             interface: interface_number(&String::from_utf16_lossy(&path)),
             usage_page: caps.UsagePage,
             usage: caps.Usage,
+            feature: caps.FeatureReportByteLength,
         },
         input: caps.InputReportByteLength,
         output: caps.OutputReportByteLength,
@@ -410,6 +412,29 @@ impl asus_neo::Port for BoardPort {
     fn receive(&mut self) -> Result<Option<[u8; asus_neo::LENGTH]>, DeviceError> {
         let mut answer = [0; asus_neo::LENGTH];
         Ok(self.port.read(&mut answer, WRITE_TIME)?.map(|_| answer))
+    }
+}
+
+/// The lighting collection of a Chimera device. It is only sent the feature reports that
+/// [`chimera::Report`] has.
+pub struct ChimeraPort(Handle);
+
+impl ChimeraPort {
+    pub fn open(i: &Interface) -> Result<Self, DeviceError> {
+        if usize::from(i.feature) != chimera::LENGTH {
+            let length = format!("feature reports of {} bytes", i.feature);
+            return Err(DeviceError::Unexpected(length));
+        }
+        Ok(ChimeraPort(open_file(&i.path, GENERIC_READ | GENERIC_WRITE, 0)?))
+    }
+}
+
+impl chimera::Port for ChimeraPort {
+    fn send(&mut self, report: chimera::Report) -> Result<(), DeviceError> {
+        let report = report.bytes();
+        // SAFETY: the buffer is valid for its length, and is only read.
+        let ok = unsafe { HidD_SetFeature(self.0.0, report.as_ptr().cast(), report.len() as u32) };
+        if ok { Ok(()) } else { Err(last_error()) }
     }
 }
 

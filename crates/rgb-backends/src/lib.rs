@@ -1,13 +1,15 @@
 //! Lighting drivers for real hardware.
 //!
-//! Each driver is in two parts. The protocol ([`logitech`], [`msi`], [`asus_neo`],
-//! [`lamp_array`]) turns colours into bytes and works over a small trait, so it is tested without
+//! Each driver is in two parts. The protocol ([`logitech`], [`msi`], [`asus_neo`], [`asus_aura`],
+//! [`chimera`], [`lamp_array`]) turns colours into bytes and works over a small trait, so it is tested without
 //! hardware. The transport (`windows`) finds devices and moves those bytes.
 //!
 //! Detection reads only what Windows already knows. Nothing is sent to a device until the user
 //! has enabled it, apart from the [`questions`] of a hardware report, if the user wants them asked.
 
+pub mod asus_aura;
 pub mod asus_neo;
+pub mod chimera;
 pub mod lamp_array;
 pub mod logitech;
 pub mod msi;

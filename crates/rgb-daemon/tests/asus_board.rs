@@ -58,6 +58,7 @@ impl Backend for Bus {
             interface: Some(1),
             usage_page: 0xff0a,
             usage: 1,
+            feature: 0,
         };
         let entry = find_hid(id, "ROG STRIX B850-F GAMING WIFI7 NEO").unwrap();
         let info = DeviceInfo {

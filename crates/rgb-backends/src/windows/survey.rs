@@ -216,7 +216,7 @@ fn add_collection(usb: &mut BTreeMap<String, UsbDevice>, i: &Interface, board: &
         if entry.protocol != Protocol::None {
             device.next = Next::Works;
         }
-    } else if is_array && !registry::knows_usb(i.id.vendor, i.id.product) {
+    } else if is_array && !registry::knows_usb(i.id, board) {
         device.next = Next::Works;
     }
     if collection.is_vendor() && (i.output > 0 || i.feature > 0) && device.next == Next::Unlikely {

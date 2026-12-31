@@ -71,8 +71,8 @@ hand in only the report.
 | ASUS `0B05:1CD2` on boards other than the known one | `41 03 01 hh`, the length of a header | [Recordings](asus-aura.md) |
 
 These programs ask the same each time they start. None of the questions sets anything, and a test holds the
-list of functions that may be called. The Logitech questions have been tried on a real G502 HERO. The two for
-ASUS have only been tried on stand-ins.
+list of functions that may be called. The Logitech questions have been tried on a real G502 HERO. A real
+`19AF` has answered both of its questions. The one for `1CD2` has only been tried on stand-ins.
 
 ## Reading a report
 

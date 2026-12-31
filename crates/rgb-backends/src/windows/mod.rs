@@ -4,11 +4,13 @@ mod hid;
 mod nvapi;
 mod survey;
 
+use crate::asus_aura::Headers;
 use crate::asus_neo::Board;
+use crate::chimera::{Chimera, Model};
 use crate::lamp_array::{self, LampArray};
 use crate::logitech::ColorLeds;
 use crate::msi::GamingTrio;
-use hid::{BoardPort, HidPort, Interface, LampPort};
+use hid::{BoardPort, ChimeraPort, HidPort, Interface, LampPort};
 use rgb_core::stable_hash;
 use rgb_core::*;
 use rgb_devices::registry::{self, Entry, PciMatch, Protocol};
@@ -66,6 +68,24 @@ impl Open for OpenAsusNeo {
     }
 }
 
+struct OpenAsusAura(Interface);
+
+impl Open for OpenAsusAura {
+    fn open(&self) -> Result<Opened, DeviceError> {
+        let control = Box::new(Headers::open(HidPort::open(&self.0)?)?);
+        Ok(Opened { control, zones: None })
+    }
+}
+
+struct OpenChimera(Interface, Model);
+
+impl Open for OpenChimera {
+    fn open(&self) -> Result<Opened, DeviceError> {
+        let control = Box::new(Chimera::open(ChimeraPort::open(&self.0)?, self.1)?);
+        Ok(Opened { control, zones: None })
+    }
+}
+
 impl Backend for HidBackend {
     fn name(&self) -> &'static str {
         "USB HID"
@@ -82,6 +102,9 @@ impl Backend for HidBackend {
             let open: Option<Box<dyn Open>> = match entry.protocol {
                 Protocol::LogitechColorLeds => Some(Box::new(OpenLogitech(i))),
                 Protocol::AsusNeo => Some(Box::new(OpenAsusNeo(i))),
+                Protocol::AsusAura => Some(Box::new(OpenAsusAura(i))),
+                Protocol::ChimeraKeyboard => Some(Box::new(OpenChimera(i, Model::Keyboard))),
+                Protocol::ChimeraMouse => Some(Box::new(OpenChimera(i, Model::Mouse))),
                 Protocol::MsiBlackwell | Protocol::None => None,
             };
             found.push(Detected { info, open });
@@ -144,7 +167,7 @@ impl Backend for NvidiaBackend {
             let info = describe(entry, String::new(), Connection::NvidiaI2c, hardware_id);
             let open: Option<Box<dyn Open>> = match entry.protocol {
                 Protocol::MsiBlackwell => Some(Box::new(OpenMsi(id))),
-                Protocol::LogitechColorLeds | Protocol::AsusNeo | Protocol::None => None,
+                _ => None,
             };
             found.push(Detected { info, open });
             places.push(place);
@@ -190,11 +213,12 @@ impl Backend for LampArrayBackend {
 
     fn detect(&self) -> Result<Vec<Detected>, String> {
         let (mut found, mut places) = (Vec::new(), Vec::new());
+        let board = hid::board_name();
         for i in hid::interfaces()? {
             let is_array =
                 (i.id.usage_page, i.id.usage) == (lamp_array::USAGE_PAGE, lamp_array::USAGE);
             // A device with an entry of its own must not appear a second time.
-            if !is_array || registry::knows_usb(i.id.vendor, i.id.product) {
+            if !is_array || registry::knows_usb(i.id, &board) {
                 continue;
             }
             let info = DeviceInfo {

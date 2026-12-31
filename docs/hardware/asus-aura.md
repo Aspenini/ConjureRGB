@@ -4,8 +4,9 @@
 | --- | --- |
 | ROG Strix B850-F Gaming WiFi7 Neo, controller `0B05:1CD2` revision `0100` | Experimental: the logo and the three ARGB headers |
 | Any other board or revision with `0B05:1CD2` | Not supported, nothing is sent |
+| B860M MAX GAMING AX, controller `0B05:19AF` revision `0100` | Experimental: the three ARGB headers. See [the documented controllers](#the-documented-controllers) |
 
-The driver is `asus-neo`. Test programs that sent the same reports have shown the right colors on the
+The driver for `0B05:1CD2` is `asus-neo`. Test programs that sent the same reports have shown the right colors on the
 logo of a real board and on the lights attached to two of its headers. The driver itself
 has run on that board for over five minutes and ended without reporting a problem. How its effects and exit
 actions look there has not been recorded yet, and the LED finder has only been tested on simulated boards.
@@ -129,8 +130,33 @@ The Aura controllers that OpenRGB supports are different: `0B05:18F3`, `1939`, `
 `1BED`, all with usage page `FF72`, usage `00A1` and 65-byte reports starting with `EC`. Their commands
 do not apply to `1CD2`.
 
-There is no driver for these either. Their setup differs between firmware versions, and none was
-available to test.
+Their setup differs between firmware versions, and none was available to test. So the driver `asus-aura` runs on
+one board only, the B860M MAX GAMING AX, whose owner sent a [hardware report](reports.md). It answered:
+
+| Question | Answer |
+| --- | --- |
+| `EC 82`, firmware | `AULA3-AR32-0309` |
+| `EC B0`, configuration | 3 addressable headers, no lights on the board |
+
+ASUS's specifications list the same three headers, for up to 120 LEDs each. The commands come from OpenRGB, which
+uses them for all boards with these controllers:
+
+| Report | When |
+| --- | --- |
+| `EC 82`, `EC B0` | First. With another firmware than `AULA3-AR32`, or other headers, nothing more is sent |
+| `EC 31 cc`, `EC B1` | For each channel `cc`, until one has type `00`. Type `2h` is header `h` |
+| `EC 52 53 00 01` | Once. Has the headers speak to ordinary ARGB lights and not to Gen2 ones |
+| `EC 35 cc 00 00 FF` | For the channel of each header: show colors from software |
+| `EC 40 hh ff 14`, then red, green, blue 20 times | Six for a header when any LED on it changes. `ff` is the first LED, and `80` is added to `hh` in the last one |
+
+- If the controller lists no channels, 0 to 2 are used, as OpenRGB does with this firmware. If it lists some but not
+  all three headers, the driver stops.
+- `EC 3F`, which saves to the controller, is not in the code. Whether the switch to Gen1 outlasts turning the PC off
+  is not known; ASUS's software can set it again.
+- As with `asus-neo`, the number of LEDs has to be set in the app, and LEDs beyond it are kept dark.
+- *Release* is not offered, as what the headers showed before cannot be read.
+- It has only been tested on a simulated controller, which gives the answers of the real one. Which channels the real
+  one lists is not known yet.
 
 ## Sources
 
@@ -140,5 +166,6 @@ available to test.
 - Second owner: [OpenRGB issue 6046](https://gitlab.com/CalcProgrammer1/OpenRGB/-/work_items/6046),
   with both recordings
 - The third and fourth recordings are not published, as the answers contain what may be serial numbers
+- OpenRGB's `AuraMainboardController`, for the documented controllers
 - [OpenRGB merge request 3810](https://gitlab.com/CalcProgrammer1/OpenRGB/-/merge_requests/3810), a
   draft. It disagrees with the recordings on the order of colors and the address of the logo
