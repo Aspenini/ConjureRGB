@@ -18,6 +18,7 @@ const BUILT_IN: &[&str] = &[
     include_str!("../../../assets/effects/ocean.rexf"),
     include_str!("../../../assets/effects/sunset.rexf"),
     include_str!("../../../assets/effects/starlight.rexf"),
+    include_str!("../../../assets/effects/starry-night.rexf"),
     include_str!("../../../assets/effects/fire.rexf"),
     include_str!("../../../assets/effects/rain.rexf"),
     include_str!("../../../assets/effects/storm.rexf"),
@@ -228,6 +229,43 @@ mod tests {
                 let jump = (0..3).map(|c| first[c].abs_diff(last[c])).max().unwrap();
                 assert!(jump <= 2, "{}: {first:?} after {last:?}", document.metadata.name);
             }
+        }
+    }
+
+    /// The numbers are from a recording of ASUS's effect, see `docs/references/starry-night.md`.
+    #[test]
+    fn starry_night_twinkles_as_recorded() {
+        const LEDS: usize = 120;
+        const FRAMES: usize = 739;
+        let source = include_str!("../../../assets/effects/starry-night.rexf");
+        let document = Document::from_json(source).unwrap();
+        let mut sampler = rexf::Sampler::new(&document, &rexf::Values::default()).unwrap();
+        let frames: Vec<Vec<u8>> = (0..FRAMES)
+            .map(|frame| {
+                sampler.set_time(frame as f64 * 0.0781);
+                (0..LEDS).map(|i| sampler.rgb8(i as f64 / (LEDS - 1) as f64, 0.5)[0]).collect()
+            })
+            .collect();
+        let share = |f: &dyn Fn(u8) -> f64| {
+            frames.iter().flatten().map(|v| f(*v)).sum::<f64>() / (LEDS * FRAMES) as f64
+        };
+        let dark = share(&|v| f64::from(u8::from(v == 0)));
+        assert!((dark - 0.33).abs() < 0.04, "{dark} of the time dark");
+        let level = share(&|v| f64::from(v) / 255.0);
+        assert!((level - 0.30).abs() < 0.03, "{level} on average");
+        // No light follows another one nearby, which would look like movement.
+        for lag in 1..=30 {
+            let near = (0..LEDS - lag)
+                .flat_map(|i| frames.iter().map(move |f| f[i].abs_diff(f[i + lag])))
+                .map(f64::from)
+                .sum::<f64>()
+                / ((LEDS - lag) * FRAMES) as f64;
+            assert!(near > 75.0, "lights {lag} apart differ by only {near}");
+        }
+        // The strip as a whole neither flashes nor goes out.
+        for frame in &frames {
+            let level = frame.iter().map(|v| f64::from(*v)).sum::<f64>() / LEDS as f64;
+            assert!((35.0..=125.0).contains(&level), "{level}");
         }
     }
 

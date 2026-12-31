@@ -1,0 +1,129 @@
+{
+  "rexf": "1.0",
+  "metadata": {
+    "name": "Starry Night",
+    "id": "org.conjurergb.starry-night",
+    "description": "Every light twinkles by itself, and goes dark now and then.",
+    "authors": [
+      {
+        "name": "ConjureRGB contributors"
+      }
+    ],
+    "license": "CC0-1.0",
+    "version": "1.0",
+    "tags": [
+      "calm"
+    ]
+  },
+  "duration": 61.8,
+  "parameters": [
+    {
+      "id": "color",
+      "label": "Color",
+      "type": "color",
+      "default": "#ffffff"
+    }
+  ],
+  "palettes": {
+    "pulse": {
+      "stops": [
+        "#000000",
+        "#ffffff"
+      ],
+      "easing": "sine"
+    }
+  },
+  "layers": [
+    {
+      "type": "gradient",
+      "name": "Pulse",
+      "palette": "pulse",
+      "shape": "radial",
+      "center": [
+        -0.31,
+        -0.47
+      ],
+      "frequency": 9973,
+      "phase": {
+        "keyframes": [
+          {
+            "at": 0,
+            "value": 0
+          },
+          {
+            "at": 1,
+            "value": -22
+          }
+        ]
+      }
+    },
+    {
+      "type": "gradient",
+      "name": "Pulse, sharper",
+      "blend": "multiply",
+      "palette": "pulse",
+      "shape": "radial",
+      "center": [
+        -0.31,
+        -0.47
+      ],
+      "frequency": 9973,
+      "phase": {
+        "keyframes": [
+          {
+            "at": 0,
+            "value": 0
+          },
+          {
+            "at": 1,
+            "value": -22
+          }
+        ]
+      }
+    },
+    {
+      "type": "gradient",
+      "name": "Dark spells",
+      "blend": "multiply",
+      "palette": {
+        "stops": [
+          {
+            "color": "#ffffff",
+            "at": 0
+          },
+          {
+            "color": "#000000",
+            "at": 0.798
+          }
+        ],
+        "easing": "hold"
+      },
+      "shape": "radial",
+      "center": [
+        1.23,
+        -0.59
+      ],
+      "frequency": 8707,
+      "phase": {
+        "keyframes": [
+          {
+            "at": 0,
+            "value": 0
+          },
+          {
+            "at": 1,
+            "value": -10
+          }
+        ]
+      }
+    },
+    {
+      "type": "solid",
+      "name": "Color",
+      "blend": "multiply",
+      "color": {
+        "param": "color"
+      }
+    }
+  ]
+}

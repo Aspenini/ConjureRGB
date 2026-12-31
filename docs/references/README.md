@@ -12,6 +12,7 @@ is part of this repository, apart from the libraries listed at the end.
 | [Nexus](https://github.com/hello-nexus/nexus-service) | AGPL-3.0 | Facts about the [Chimera KM10](../hardware/ibuypower-chimera.md): reports, places of the lights |
 | [Polychrome](https://github.com/toasty-wheeler/Polychrome) | MIT | Compared with Nexus for the same |
 | [SystemLights](https://github.com/alezzanderg/SystemLights) | None stated | Compared with Nexus for the same, for the older KM7 |
+| [asusctl issue 502](https://github.com/OpenGamingCollective/asusctl/issues/502) and [G-Helper issue 3120](https://github.com/seerge/g-helper/issues/3120) | None stated | Compared with a recording of [Starry Night](starry-night.md) |
 | [NVAPI](https://github.com/NVIDIA/nvapi) | MIT | Layout of `NV_I2C_INFO_V3`, functions for finding cards |
 | [NVML](https://docs.nvidia.com/deploy/nvml-api/) | Published documentation | Reading the temperature of a graphics card |
 | [WASAPI](https://learn.microsoft.com/windows/win32/coreaudio/loopback-recording) | Published documentation | Following the sound the PC plays |
@@ -25,6 +26,7 @@ The drivers were written from notes of such facts, not by translating code. The 
 SignalRGB was not changed, and nothing of it is redistributed.
 
 - [How "Neon Shift" was rebuilt](neon-shift.md)
+- [How "Starry Night" was rebuilt](starry-night.md)
 
 ## Libraries in the finished programs
 
