@@ -144,7 +144,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-backends"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rgb-core",
  "rgb-devices",
@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rexf",
  "rgb-core",
@@ -167,7 +167,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rexf",
  "serde",
@@ -176,7 +176,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-daemon"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rexf",
  "rgb-backends",
@@ -189,14 +189,14 @@ dependencies = [
 
 [[package]]
 name = "rgb-devices"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rgb-core",
 ]
 
 [[package]]
 name = "rgb-effects"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rexf",
  "rgb-core",
@@ -205,7 +205,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-gui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rexf",
  "rgb-core",
@@ -219,7 +219,7 @@ dependencies = [
 
 [[package]]
 name = "rgb-platform-windows"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "rgb-core",
  "rgb-effects",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde_json",
 ]
